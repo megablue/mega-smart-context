@@ -28,12 +28,11 @@ import { extractHtmlSection, extractSection, pageCandidates } from "../../core/r
 import type { RefSourceConfig, RefSourcePort } from "../../core/types.ts"
 
 /** Turn `gortex:<kind>:<value>` into its parts, or `undefined` for a foreign page. */
-export function gortexSelector(page: string): { kind: "symbol" | "task" | "file" | "repo"; value: string } | undefined {
+export function gortexSelector(page: string): { kind: "symbol" | "task" | "file"; value: string } | undefined {
   const match = /^gortex:([a-z]+)(?::(.*))?$/i.exec(page.trim())
   if (match === null) return undefined
   const kind = match[1].toLowerCase()
   const value = (match[2] ?? "").trim()
-  if (kind === "repo" || kind === "wakeup") return { kind: "repo", value: "" }
   if ((kind === "symbol" || kind === "task" || kind === "file") && value.length > 0) {
     return { kind, value }
   }
@@ -171,9 +170,6 @@ export function createGortexSource(id: string, config: RefSourceConfig): RefSour
       }
       const exe = bin()
       if (exe === undefined) return undefined
-      if (selector.kind === "repo") {
-        return gortexRun(exe, ["wakeup", "--index", root], root, timeoutMs)
-      }
       if (selector.kind === "symbol") {
         const direct = gortexRun(exe, ["node", selector.value, "--index", root], root, timeoutMs)
         if (direct !== undefined) return direct
