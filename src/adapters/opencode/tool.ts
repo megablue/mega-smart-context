@@ -22,7 +22,7 @@
 import type { ResolvedConfig } from "../../core/config.ts"
 import { runMemoryTool, type MemoryToolRequest } from "../../core/memory-tool.ts"
 import type { SessionStore } from "../../core/state.ts"
-import type { FeatureMapPort } from "../../core/types.ts"
+import type { RefSourcePort } from "../../core/types.ts"
 import type { ToolCallContext, ToolDefinition, ToolResult } from "./types.ts"
 
 export const TOOL_NAME = "smart_context"
@@ -35,7 +35,7 @@ Actions:
 - stats — memory, working-window and archive usage.
 - compact — fold the append-only update log into a new checkpoint and cut the window to the newest ~compactKeepTokens of turns; the rest is archived raw and stays searchable with recall/expand. Only when the state note says compaction is due — a due note lists the turns about to leave, so write what matters from them into memory first: it rewrites the checkpoint and discards the provider cache the layout exists to keep. It does not shrink memory; edit memory for that.
 - extend { reason } — when the state note says the pool is near its cap, double this era's working pool, clamped by the model window and a reserve. Write the continuation brief into memory first (goal/plan/decisions/open, files, next steps); the extra room is for finishing the current atomic step, not for new work. One extension per era; the next cap is the fold.
-- ref { page, section, gist } — store a feature-map pointer and report the gist vs section cost.
+- ref { page, section?, gist, source? } — store a project pointer and report the gist vs section cost. page is a feature-map page ("context-handoff.md") or a gortex selector ("gortex:symbol:<file>::<Symbol>", "gortex:task:<text>", "gortex:file:<path>", "gortex:repo"); section is optional for a whole symbol or artifact. source names a configured ref source; omit it to use the default, which falls back by priority.
 - archive { turn, gist, keepRaw? } — move a pending turn into the cold archive. Without keepRaw:true the raw messages are discarded and expand can only return the gist.
 - purge { turn? | query? } — delete a pending or archived turn, or matching entries.
 - recall { query, lost:true, from? } — search the archive. Every term must match, so a phrase with gaps still works. Requires lost:true: use it only when a fact you need is missing. Matches come with a short snippet and its char offset. A subagent may add from:"parent" to search the session that spawned it, so a delegated archive lookup never pulls the raw turns into its caller's window.
@@ -62,7 +62,14 @@ export const TOOL_INPUT = {
     key: { type: "string", description: "For action:read — one memory key." },
     id: { type: "string", description: "For action:raw — the marker id from a shortened tool result." },
     page: { type: "string", description: "For action:ref — a feature-map page (e.g. context-handoff.md)." },
-    section: { type: "string", description: "For action:ref — a heading or a fragment of one." },
+    section: {
+      type: "string",
+      description: 'For action:ref — a heading or a fragment of one; omit it for a whole symbol or artifact (stored as "*").',
+    },
+    source: {
+      type: "string",
+      description: 'For action:ref — a configured ref source id ("map", "gortex", or a command source). Omit for the default.',
+    },
     gist: { type: "string", description: "For action:ref/archive — your one-line summary." },
     turn: { type: "string", description: "For action:archive/purge/expand — a turn id." },
     remove: {
@@ -95,7 +102,7 @@ export const TOOL_INPUT = {
 export function createSmartContextTool(options: {
   readonly store: SessionStore
   readonly config: ResolvedConfig
-  readonly featureMap?: FeatureMapPort
+  readonly refSources?: readonly RefSourcePort[]
   readonly root: string
   readonly parentOf?: (sessionID: string) => Promise<string | undefined>
 }): ToolDefinition {
@@ -117,6 +124,7 @@ export function createSmartContextTool(options: {
         id: raw.id,
         page: raw.page,
         section: raw.section,
+        source: raw.source,
         gist: raw.gist,
         turn: raw.turn,
         remove: raw.remove,

@@ -206,12 +206,15 @@ function normalizeRefs(value: unknown, errors: string[]): RefEntry[] {
     const page = typeof item.page === "string" ? item.page : ""
     const section = typeof item.section === "string" ? item.section : ""
     const gist = typeof item.gist === "string" ? item.gist : ""
+    // A record written before sources existed has no `source`; it meant the
+    // feature map then, and it still does, so the entry keeps its meaning.
+    const source = typeof item.source === "string" && item.source.trim().length > 0 ? item.source.trim() : "map"
     if (page.length === 0 || section.length === 0 || gist.length === 0) {
       errors.push(`refs[${index}] needs page, section and gist strings`)
       return
     }
     const tokens = typeof item.tokens === "number" && Number.isFinite(item.tokens) ? Math.max(0, Math.round(item.tokens)) : Math.ceil(gist.length / 4)
-    refs.push({ page, section, gist, tokens })
+    refs.push({ source, page, section, gist, tokens })
   })
   return refs
 }

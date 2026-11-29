@@ -108,6 +108,7 @@ img{max-width:100%;height:auto}
 - &quot;...&quot;
 ## Refs
 - docs/features/x.html#how-why - &quot;gist&quot; (~38 est; feature_map page:&quot;x.html&quot; section:&quot;how-why&quot;)
+- gortex:symbol:repo/src/core/refs.ts::refHint - &quot;gist&quot; (~31 est; gortex symbol:&quot;repo/src/core/refs.ts::refHint&quot;)
 ## Notes
 &quot;...&quot;
 ## Pending eviction
@@ -234,8 +235,9 @@ img{max-width:100%;height:auto}
 <p>What the rollback cannot restore is stated so nothing is guessed at: an archive entry the caps trimmed, a pending turn whose raw messages are gone, and writes from turns older than the journal (the last eight turns, newest kept) are not reversible; <code>/context</code> reports <code>last undo</code> with a <code>not restorable</code> count when any applied. The memory block carries a <code>## Undo</code> section for the turn after a rollback so the model distrusts its own pre-undo writes, and <code>/context</code> adds <code>last undo</code> and <code>undo journal</code> lines. A host without an event bus, and a transcript shortened by compaction, roll nothing back.</p>
 </section>
 <section id="feature-map-references">
-<h2>Feature-map references</h2>
-<p><code>smart_context { action:&quot;ref&quot;, page, section, gist }</code> stores a pointer plus the model&#39;s own one-liner. It reads the section from <code>docs/features/&lt;page&gt;</code> - the HTML page first, the Markdown page as a fallback - reports the gist and section costs, and tells the model which is shorter. The reference counts toward <code>memoryTokens</code>. A section that cannot be read is reported, but the pointer is still stored.</p>
+<h2>Project references</h2>
+<p><code>smart_context { action:&quot;ref&quot;, page, section?, gist, source? }</code> stores a pointer plus the model&#39;s own one-liner, reports the gist and section costs, and tells the model which is shorter. A pointer is expanded by a configured <em>source</em>: <code>map</code> reads <code>docs/features/&lt;page&gt;</code> (HTML first, Markdown fallback), <code>gortex</code> reads the indexed graph through the <code>gortex</code> command, and <code>command</code> runs a configured argv with <code>{page}</code> and <code>{section}</code> substituted, so another repo-map tool needs no plugin release. One install can carry several sources. <code>defaultRefSource</code> (default <code>gortex</code>) names the source an unnamed ref uses; when it cannot expand the pointer, the other enabled sources are tried in <code>priority</code> order, and the reply names the source that answered.</p>
+<p>A gortex page is a selector: <code>gortex:symbol:&lt;repo&gt;/&lt;path&gt;::&lt;Symbol&gt;</code>, <code>gortex:task:&lt;text&gt;</code>, <code>gortex:file:&lt;path&gt;</code> or <code>gortex:repo</code>. <code>section</code> is optional and defaults to <code>*</code>, the whole symbol or artifact. A task ref&#39;s cost is an upper bound, because the indexed explore returns a working set rather than one section. A missing binary, a busy daemon and a page that does not exist all read the same way: the pointer is stored under the source that was meant to answer, the reply says it cannot be expanded, and nothing fails. The reference counts toward <code>memoryTokens</code>, and a session with no source configured still stores pointers.</p>
 </section>
 <section id="the-update-check">
 <h2>The update check</h2>
@@ -486,6 +488,18 @@ img{max-width:100%;height:auto}
 <td><code>refs</code></td>
 <td><code>true</code></td>
 <td>bool - offer the <code>ref</code> action</td>
+<td>config file</td>
+</tr>
+<tr>
+<td><code>refSources</code></td>
+<td>gortex (priority 10), map (priority 20)</td>
+<td>object - pointer sources, merged by name; each names a <code>kind</code> (<code>map</code>, <code>gortex</code> or <code>command</code>), <code>enabled</code>, <code>priority</code> and that kind&#39;s own keys (<code>dir</code>; <code>bin</code>, <code>timeoutMs</code>; <code>argv</code>, <code>cwd</code>, <code>timeoutMs</code>)</td>
+<td>config file</td>
+</tr>
+<tr>
+<td><code>defaultRefSource</code></td>
+<td><code>gortex</code></td>
+<td>string - the source an unnamed <code>ref</code> uses; empty means the first enabled source that resolves</td>
 <td>config file</td>
 </tr>
 <tr>

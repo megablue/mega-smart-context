@@ -24,7 +24,8 @@ import { runCompaction } from "../../core/compaction.ts"
 import { messageOf } from "../../core/types.ts"
 import { createContextCommand } from "./command.ts"
 import { resolveHostConfig } from "./config.ts"
-import { createFsFeatureMap, directoryOf, runContextTransform } from "./context.ts"
+import { directoryOf, runContextTransform } from "./context.ts"
+import { createRefSources } from "./refsources.ts"
 import { createProjectResolver } from "./project.ts"
 import { SessionStore, sameDirectory, StoreConflictError } from "../../core/state.ts"
 import { STATUS_RPC, statsOf, type NoticeRequest, type ProfileRequest, type PurgeRequest, type StatsRequest } from "../../core/status.ts"
@@ -58,7 +59,9 @@ export async function setup(ctx: PluginContext): Promise<() => Promise<void>> {
   if (!config.enabled) return async () => {}
 
   const store = new SessionStore(ctx.storage, { warn, directory: ctx.location.directory })
-  const featureMap = createFsFeatureMap()
+  // The pointer sources come from config; a missing binary or map is a resolve
+  // that returns nothing, not a setup failure.
+  const refSources = createRefSources(config)
   const childCache = new Map<string, boolean>()
   const modelWindows = new Map<string, number>()
   // One project store per setup: it owns the in-memory copy, the per-project
@@ -71,7 +74,7 @@ export async function setup(ctx: PluginContext): Promise<() => Promise<void>> {
   registrations.push(
     await ctx.session.hook("context", async (event) => {
       try {
-        const report = await runContextTransform(ctx, event, { store, config, featureMap, childCache, modelWindows, warn, project })
+        const report = await runContextTransform(ctx, event, { store, config, childCache, modelWindows, warn, project })
         try {
           if (event !== null && typeof event === "object" && event.tools !== null && typeof event.tools === "object") {
             delete event.tools.shell
@@ -110,7 +113,7 @@ export async function setup(ctx: PluginContext): Promise<() => Promise<void>> {
         createSmartContextTool({
           store,
           config,
-          featureMap,
+          refSources,
           root: ctx.location.directory,
           // The parent question is a host fact; a host that will not answer
           // simply has no delegation surface.

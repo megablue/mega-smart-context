@@ -14,6 +14,11 @@
   "parentArchive": true,
   "expandDigestChars": 4000,
   "refs": true,
+  "refSources": {
+    "gortex": { "kind": "gortex", "enabled": true, "priority": 10, "bin": "", "timeoutMs": 5000 },
+    "map": { "kind": "map", "enabled": true, "priority": 20, "dir": "docs/features" }
+  },
+  "defaultRefSource": "gortex",
   "loopGuard": true,
   "loopGuardMode": "default",
   "loopGuardNudges": 1,

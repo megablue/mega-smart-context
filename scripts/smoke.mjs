@@ -25,7 +25,7 @@ import { TextAttributes } from "@opentui/core"
 
 import { mechanicalGist } from "../src/core/archive.ts"
 import { checkpointAppend } from "../src/core/append.ts"
-import { SESSION_KEYS, parseLayer, resolveConfig } from "../src/core/config.ts"
+import { SESSION_KEYS, parseLayer, parseRefSources, resolveConfig } from "../src/core/config.ts"
 import { effectiveTokens, parseWeights, rawTokens, usageFromHostTokens, weightsFor } from "../src/core/pricing.ts"
 import {
   MAX_LOOP_GUARD_REDIRECT,
@@ -59,7 +59,7 @@ import {
 import { runContextCommand } from "../src/core/command.ts"
 import { messageChars, messagesChars } from "../src/core/measure.ts"
 import { APPEND_NOTE, NOTICE_HEADING, POLICY, renderMemory, renderStats, renderTailState } from "../src/core/prompts.ts"
-import { applyPatch, emptyMemory } from "../src/core/schema.ts"
+import { applyPatch, emptyMemory, normalizeMemory } from "../src/core/schema.ts"
 import { MAX_DIRECTIVES, captureDirectives, directivesIn } from "../src/core/directives.ts"
 import { RAW_TTL_MS, mergeRaw, rawId, rawPage } from "../src/core/raw.ts"
 import {
@@ -109,10 +109,11 @@ import {
   revertTarget,
 } from "../src/core/undo.ts"
 import { MAX_HISTORY, MAX_NOTICES, MAX_NOTICE_CHARS, MAX_RETIRED, SessionStore, StoreConflictError, pruneOrphans, retireNotice, sameDirectory, trimHistory, upsertNotices } from "../src/core/state.ts"
-import { extractHtmlSection, extractSection, htmlToText, pageCandidates } from "../src/core/refs.ts"
+import { byPriority, extractHtmlSection, extractSection, htmlToText, pageCandidates, refHint } from "../src/core/refs.ts"
 import { deriveVersion, readVersionBase } from "../src/core/version.ts"
 import { balanceCuts, erodeToolResults, gistText, hostMessageOf, isHostCue, isHostJob, isHostMessage, isHostTail, isRealUser, modeOfAgent, modeReminderOf, noticeOf, rebuildTurn, RESUMED_TEXT, selectAppendWindow, selectWorkingWindow, splitNotices, supersededReads, turnSpans } from "../src/core/view.ts"
 import { livenessFromError } from "../src/adapters/opencode/sessions.ts"
+import { createCommandSource, createGortexSource, gortexSelector } from "../src/adapters/opencode/refsources.ts"
 import { modelWindowOf } from "../src/adapters/opencode/context.ts"
 import { TOOL_DESCRIPTION, createSmartContextTool } from "../src/adapters/opencode/tool.ts"
 import { readPluginVersion } from "../src/adapters/opencode/version.ts"
@@ -2376,6 +2377,102 @@ outcome = await tool.execute(
 )
 ok(outcome.content[0].text.includes("stored ref"), "a feature-map ref is stored")
 ok(!outcome.content[0].text.includes("section not found"), "a ref to a real page resolves against the map")
+
+// ---------------------------------------------------------------------------
+// Pointer sources: the map, gortex and a configured command
+// ---------------------------------------------------------------------------
+
+ok(parseRefSources({ map: { kind: "map" } }, "test").map.kind === "map", "a ref source names its kind")
+assert.throws(() => parseRefSources({ x: { kind: "gortex", dir: "docs" } }, "test"), /does not take "dir"/)
+assert.throws(() => parseRefSources({ x: { kind: "nope" } }, "test"), /must be "map", "gortex" or "command"/)
+assert.throws(() => parseRefSources({ x: { kind: "command" } }, "test"), /argv/)
+const mergedSources = resolveConfig({
+  user: { refSources: { extra: { kind: "command", argv: ["tool", "{page}"] } }, defaultRefSource: "extra" },
+})
+ok(
+  mergedSources.refSources.map.kind === "map" && mergedSources.refSources.extra.argv[0] === "tool",
+  "refSources merge by name across layers",
+)
+assert.throws(() => resolveConfig({ user: { defaultRefSource: "nope" } }), /defaultRefSource names source/)
+
+ok(gortexSelector("gortex:task:how refs cost")?.kind === "task", "a gortex task selector parses")
+ok(gortexSelector("docs/features/feature-refs.html") === undefined, "a plain map page is not a gortex pointer")
+
+const stubSection = "s".repeat(1200)
+const stubSource = createCommandSource("stub", {
+  kind: "command",
+  enabled: true,
+  priority: 5,
+  timeoutMs: 5000,
+  argv: [process.execPath, "-e", `process.stdout.write("${stubSection}")`],
+})
+const stubStore = new SessionStore()
+const stubDeps = { store: stubStore, config: resolveConfig({}), root: ".", refSources: [stubSource] }
+const stubRef = await runMemoryTool(
+  { sessionID: "src-1", action: "ref", page: "notes.md", gist: "a short pointer" },
+  stubDeps,
+)
+ok(stubRef.text.includes("reference is shorter"), "a configured source measures the section against the gist")
+ok(stubRef.text.includes("(stub)"), "the reply names the source that resolved the pointer")
+const stubRecord = await stubStore.load("src-1")
+ok(stubRecord.memory.refs[0].source === "stub", "the stored ref records the source that resolved it")
+
+const brokenGortex = createGortexSource("gortex", {
+  kind: "gortex",
+  enabled: true,
+  priority: 1,
+  bin: "definitely-not-a-real-gortex-binary",
+  timeoutMs: 500,
+})
+const brokenDeps = { store: new SessionStore(), config: resolveConfig({}), root: ".", refSources: [brokenGortex] }
+const brokenRef = await runMemoryTool(
+  { sessionID: "src-2", action: "ref", page: "gortex:symbol:a::b", gist: "a symbol" },
+  brokenDeps,
+)
+ok(brokenRef.ok && brokenRef.text.includes("no source could expand"), "a missing binary is not found, not a crash")
+const brokenRecord = await brokenDeps.store.load("src-2")
+ok(brokenRecord.memory.refs[0].source === "gortex", "the pointer is stored under the source that was meant to answer")
+ok(brokenRecord.memory.refs[0].section === "*", "an omitted section is stored as the whole artifact")
+
+const brokenExplicit = await runMemoryTool(
+  { sessionID: "src-3", action: "ref", page: "notes.md", source: "gortex", gist: "g" },
+  stubDeps,
+)
+ok(
+  brokenExplicit.text.includes('no source could expand') && brokenExplicit.text.includes('"gortex"'),
+  "an explicit source never falls through to another source",
+)
+
+const noSources = await runMemoryTool(
+  { sessionID: "src-4", action: "ref", page: "notes.md", gist: "g" },
+  { store: new SessionStore(), config: resolveConfig({}), root: "." },
+)
+ok(noSources.ok && noSources.text.includes("no source could expand"), "refs work with no source configured at all")
+
+const slowSource = createCommandSource("slow", {
+  kind: "command",
+  enabled: true,
+  priority: 1,
+  timeoutMs: 250,
+  argv: [process.execPath, "-e", "setTimeout(() => process.exit(0), 5000)"],
+})
+const slowRef = await runMemoryTool(
+  { sessionID: "src-5", action: "ref", page: "p", source: "slow", gist: "g" },
+  { store: new SessionStore(), config: resolveConfig({}), root: ".", refSources: [slowSource] },
+)
+ok(slowRef.ok && slowRef.text.includes("no source could expand"), "a source past its timeout is not found, not a hang")
+
+const legacyMem = normalizeMemory({ refs: [{ page: "a.html", section: "B", gist: "g", tokens: 3 }] })
+ok(legacyMem.refs[0].source === "map", "a ref written before sources existed normalizes to the map")
+ok(refHint("map", "a.html", "B").startsWith("feature_map page:"), "the map hint names the feature map")
+ok(
+  refHint("gortex", "gortex:symbol:src/core/refs.ts::refVerdict", "*") === 'gortex symbol:"src/core/refs.ts::refVerdict"',
+  "the gortex hint names the selector, not a section",
+)
+ok(refHint("zork", "p", "*") === 'zork page:"p"', "an unknown source names itself in the hint")
+ok(byPriority([{ priority: 9 }, { priority: 1 }])[0].priority === 1, "sources fall back in priority order")
+
+
 
 // ---------------------------------------------------------------------------
 // Eviction: pending, then auto-archive after the lead

@@ -16,16 +16,11 @@
  * @module mega-smart-context/adapters/opencode/context
  */
 
-import { readFile } from "node:fs/promises"
-import { resolve, sep } from "node:path"
-
 import type { ResolvedConfig } from "../../core/config.ts"
 import { buildPayload, modelContextOf, type ContextReport } from "../../core/context.ts"
 import { agentNameOf } from "../../core/view.ts"
 import type { ProjectSessionDeps } from "../../core/project-session.ts"
-import { extractHtmlSection, extractSection, pageCandidates } from "../../core/refs.ts"
 import type { SessionStore } from "../../core/state.ts"
-import type { FeatureMapPort } from "../../core/types.ts"
 import type { PluginContext, SessionContextEvent } from "./types.ts"
 import { TOOL_DESCRIPTION, TOOL_INPUT, TOOL_NAME } from "./tool.ts"
 import type { ProjectResolver } from "./project.ts"
@@ -33,7 +28,6 @@ import type { ProjectResolver } from "./project.ts"
 export interface TransformDeps {
   readonly store: SessionStore
   readonly config: ResolvedConfig
-  readonly featureMap: FeatureMapPort
   readonly childCache: Map<string, boolean>
   /** Resolved model windows, keyed `providerID/modelID`, shared across passes. */
   readonly modelWindows?: Map<string, number>
@@ -82,37 +76,6 @@ export async function directoryOf(ctx: PluginContext, sessionID: string): Promis
     // Fall through to the plugin location.
   }
   return ctx.location.directory
-}
-
-/**
- * Read a page under `docs/features/` and return one section. Candidates are
- * tried in order — `.html` before `.md` for a bare page name — and the first
- * one that both exists and holds the section wins, so a map mid-conversion and
- * a map that has dropped its Markdown both resolve. Any failure is "not
- * found": a reference that cannot be expanded is still a valid pointer, and a
- * broken page must not break the turn.
- */
-export function createFsFeatureMap(): FeatureMapPort {
-  return {
-    async readSection(root, page, section) {
-      const features = resolve(root, "docs", "features")
-      for (const candidate of pageCandidates(page)) {
-        const file = resolve(features, candidate)
-        if (file !== features && !file.startsWith(features + sep)) continue
-        let text: string
-        try {
-          text = await readFile(file, "utf8")
-        } catch {
-          continue
-        }
-        const found = candidate.toLowerCase().endsWith(".html")
-          ? extractHtmlSection(text, section)
-          : extractSection(text, section)
-        if (found !== undefined) return found
-      }
-      return undefined
-    },
-  }
 }
 
 /** The `{ id, providerID }` reference a context event hands over. */

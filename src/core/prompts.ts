@@ -14,6 +14,7 @@
 import { estimateTokens, formatTokens, memoryChars } from "./measure.ts"
 import { effectivePoolCap } from "./window.ts"
 import { isMemoryEmpty, MEMORY_FIELDS } from "./schema.ts"
+import { refHint } from "./refs.ts"
 import { choiceLabel, chooseProfile, configForRecord, modelLabel } from "./profiles.ts"
 import { snapshotMemory } from "./append.ts"
 import { modeReminderOf } from "./view.ts"
@@ -258,9 +259,8 @@ function memoryBody(memory: Memory, sortMaps: boolean): string[] {
   if (memory.refs.length > 0) {
     lines.push("", "## Refs")
     for (const ref of memory.refs) {
-      lines.push(
-        `- ${ref.page}#${ref.section} — ${q(ref.gist)} (~${formatTokens(ref.tokens)} est; feature_map page:${q(ref.page)} section:${q(ref.section)})`,
-      )
+      const label = ref.section === "*" ? ref.page : `${ref.page}#${ref.section}`
+      lines.push(`- ${label} — ${q(ref.gist)} (~${formatTokens(ref.tokens)} est; ${refHint(ref.source, ref.page, ref.section)})`)
     }
   }
 

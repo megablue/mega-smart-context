@@ -136,6 +136,37 @@ export interface RefVerdict {
   readonly found: boolean
 }
 
+/**
+ * Source ids in fallback order: the smallest `priority` first.
+ *
+ * The registry is stable for equal priorities (Array#sort is stable), so a user
+ * who assigns none keeps declaration order rather than an arbitrary one.
+ */
+export function byPriority<T extends { readonly priority: number }>(sources: readonly T[]): T[] {
+  return [...sources].sort((a, b) => a.priority - b.priority)
+}
+
+/**
+ * The expansion instruction rendered beside a stored pointer.
+ *
+ * A pointer that names no way to expand it is a dead note, and the hint is the
+ * one piece of host knowledge the core may not guess: `map` is the feature-map
+ * tool, `gortex` is the indexed graph, and anything else names itself so a
+ * configured command stays honest. `*` marks a whole artifact, so it is not
+ * rendered as a section.
+ */
+export function refHint(source: string, page: string, section: string): string {
+  const quote = (value: string) => JSON.stringify(value)
+  const suffix = section === "*" ? "" : ` section:${quote(section)}`
+  if (source === "map") return `feature_map page:${quote(page)}${suffix}`
+  if (source === "gortex") {
+    const match = /^gortex:([a-z]+):(.*)$/i.exec(page)
+    if (match !== null) return `gortex ${match[1].toLowerCase()}:${quote(match[2])}`
+    return `gortex ${quote(page.replace(/^gortex:/i, ""))}`
+  }
+  return `${source} page:${quote(page)}${suffix}`
+}
+
 /** Compare a gist with the section it points at. */
 export function refVerdict(gist: string, sectionText: string | undefined, charsPerToken: number): RefVerdict {
   const gistTokens = estimateTokens(gist.trim().length, charsPerToken)

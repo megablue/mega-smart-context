@@ -14,6 +14,7 @@
  */
 
 import { isPlainObject } from "./types.ts"
+import type { RefSourceConfig } from "./types.ts"
 
 export interface ResolvedConfig {
   /** Master switch. `false` registers nothing. */
@@ -63,8 +64,25 @@ export interface ResolvedConfig {
   parentArchive: boolean
   /** Characters per `expand` page, clamped by `maxResultChars` when used. */
   expandDigestChars: number
-  /** Offer the feature-map `ref` action. */
+  /** Offer the `ref` action. */
   refs: boolean
+  /**
+   * The pointer sources this install can expand.
+   *
+   * A registry, like `profiles`: the maps merge across layers by name, so a
+   * user file adds one source, or disables one, without restating the shipped
+   * pair. A key the named kind does not take is an error rather than a setting
+   * that silently does nothing.
+   */
+  refSources: Record<string, RefSourceConfig>
+  /**
+   * The source a `ref` uses when the model names none.
+   *
+   * Empty means "the first enabled source that actually resolves", which is the
+   * auto-detect path; naming one means its failure is reported as a failure
+   * rather than silently answered by a different source.
+   */
+  defaultRefSource: string
   /** Detect a repeating failed turn and append one redirect to the trailing state note. */
   loopGuard: boolean
   /** The shipped loop-guard threshold profile. */
@@ -150,6 +168,11 @@ export const DEFAULT_CONFIG: ResolvedConfig = {
   parentArchive: true,
   expandDigestChars: 4_000,
   refs: true,
+  refSources: {
+    gortex: { kind: "gortex", enabled: true, priority: 10, bin: "", timeoutMs: 5_000 },
+    map: { kind: "map", enabled: true, priority: 20, dir: "docs/features" },
+  },
+  defaultRefSource: "gortex",
   loopGuard: true,
   loopGuardMode: "default",
   loopGuardNudges: 1,
@@ -339,6 +362,103 @@ function parseModelProfiles(raw: unknown, source: string): Record<string, string
   return out
 }
 
+/** A source name: short, JSON-key safe, and usable in `defaultRefSource`. */
+const SOURCE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+
+/** The option keys each kind accepts; anything else is a typo, not a setting. */
+const SOURCE_KEYS: Record<RefSourceConfig["kind"], ReadonlySet<string>> = {
+  gortex: new Set(["kind", "enabled", "priority", "bin", "timeoutMs"]),
+  map: new Set(["kind", "enabled", "priority", "dir"]),
+  command: new Set(["kind", "enabled", "priority", "argv", "cwd", "timeoutMs"]),
+}
+
+/**
+ * Parse the `refSources` registry.
+ *
+ * Strict about the kind and about the keys that kind takes: `dir` on a gortex
+ * source or `argv` on the map would be a setting the user believes is in force,
+ * and the config surface refuses that. A source that cannot resolve on this
+ * machine is a different matter - that is a `resolve` returning `undefined`
+ * while the plugin keeps working, which the ref action reports honestly.
+ */
+export function parseRefSources(raw: unknown, where: string): Record<string, RefSourceConfig> {
+  if (!isPlainObject(raw)) throw new Error(`config: refSources in ${where} must be an object`)
+  const out: Record<string, RefSourceConfig> = {}
+  for (const [name, value] of Object.entries(raw)) {
+    const id = name.trim()
+    if (!SOURCE_NAME.test(id)) {
+      throw new Error(`config: a refSources name in ${where} must be letters, digits, dot, dash or underscore`)
+    }
+    if (!isPlainObject(value)) {
+      throw new Error(`config: refSources[${JSON.stringify(id)}] in ${where} must be an object`)
+    }
+    const kind: unknown = value.kind
+    if (kind !== "map" && kind !== "gortex" && kind !== "command") {
+      throw new Error(`config: refSources[${JSON.stringify(id)}].kind in ${where} must be "map", "gortex" or "command"`)
+    }
+    const allowed = SOURCE_KEYS[kind]
+    for (const key of Object.keys(value)) {
+      if (!allowed.has(key)) {
+        throw new Error(`config: refSources[${JSON.stringify(id)}] does not take "${key}" for kind "${kind}" (${where})`)
+      }
+    }
+    const enabled = value.enabled === undefined ? true : value.enabled
+    if (typeof enabled !== "boolean") {
+      throw new Error(`config: refSources[${JSON.stringify(id)}].enabled in ${where} must be true or false`)
+    }
+    const rawPriority = value.priority === undefined ? 100 : value.priority
+    if (typeof rawPriority !== "number" || !Number.isFinite(rawPriority)) {
+      throw new Error(`config: refSources[${JSON.stringify(id)}].priority in ${where} must be a finite number`)
+    }
+    const source: RefSourceConfig = { kind, enabled, priority: clampInteger(rawPriority, 0, 1000) }
+    if (kind === "gortex") {
+      if (value.bin !== undefined) {
+        if (typeof value.bin !== "string") {
+          throw new Error(`config: refSources[${JSON.stringify(id)}].bin in ${where} must be a string`)
+        }
+        source.bin = value.bin.trim()
+      }
+      if (value.timeoutMs !== undefined) {
+        if (typeof value.timeoutMs !== "number" || !Number.isFinite(value.timeoutMs)) {
+          throw new Error(`config: refSources[${JSON.stringify(id)}].timeoutMs in ${where} must be a finite number`)
+        }
+        source.timeoutMs = clampInteger(value.timeoutMs, 250, 30_000)
+      }
+    }
+    if (kind === "map") {
+      if (value.dir !== undefined) {
+        if (typeof value.dir !== "string" || value.dir.trim().length === 0) {
+          throw new Error(`config: refSources[${JSON.stringify(id)}].dir in ${where} must be a non-empty path`)
+        }
+        source.dir = value.dir.trim()
+      }
+    }
+    if (kind === "command") {
+      if (!Array.isArray(value.argv) || value.argv.length === 0 || value.argv.some((arg) => typeof arg !== "string")) {
+        throw new Error(`config: refSources[${JSON.stringify(id)}].argv in ${where} must be a non-empty array of strings`)
+      }
+      source.argv = (value.argv as string[]).map((arg) => arg)
+      if (source.argv[0].trim().length === 0) {
+        throw new Error(`config: refSources[${JSON.stringify(id)}].argv in ${where} must name a program first`)
+      }
+      if (value.timeoutMs !== undefined) {
+        if (typeof value.timeoutMs !== "number" || !Number.isFinite(value.timeoutMs)) {
+          throw new Error(`config: refSources[${JSON.stringify(id)}].timeoutMs in ${where} must be a finite number`)
+        }
+        source.timeoutMs = clampInteger(value.timeoutMs, 250, 30_000)
+      }
+      if (value.cwd !== undefined) {
+        if (typeof value.cwd !== "string" || value.cwd.trim().length === 0) {
+          throw new Error(`config: refSources[${JSON.stringify(id)}].cwd in ${where} must be a non-empty path`)
+        }
+        source.cwd = value.cwd.trim()
+      }
+    }
+    out[id] = source
+  }
+  return out
+}
+
 /**
  * Validate and clamp one layer.
  *
@@ -368,6 +488,19 @@ export function parseLayer(value: unknown, source: string): Partial<ResolvedConf
     }
     if (key === "modelProfiles") {
       out.modelProfiles = parseModelProfiles(raw, source)
+      continue
+    }
+    if (key === "refSources") {
+      out.refSources = parseRefSources(raw, source)
+      continue
+    }
+    if (key === "defaultRefSource") {
+      if (typeof raw !== "string") throw new Error(`config: defaultRefSource in ${source} must be a string`)
+      const name = raw.trim()
+      if (name.length > 0 && !SOURCE_NAME.test(name)) {
+        throw new Error(`config: defaultRefSource in ${source} must name a source`)
+      }
+      out.defaultRefSource = name
       continue
     }
     if (key === "defaultProfile") {
@@ -403,6 +536,7 @@ export function resolveConfig(layers: { package?: unknown; options?: unknown; us
     ...DEFAULT_CONFIG,
     profiles: { ...DEFAULT_CONFIG.profiles },
     modelProfiles: {},
+    refSources: { ...DEFAULT_CONFIG.refSources },
   }
   const sources: Array<[unknown, string]> = [
     [layers.package, "package options"],
@@ -413,8 +547,10 @@ export function resolveConfig(layers: { package?: unknown; options?: unknown; us
     const parsed = parseLayer(layer, source)
     if (parsed.profiles !== undefined) Object.assign(config.profiles, parsed.profiles)
     if (parsed.modelProfiles !== undefined) Object.assign(config.modelProfiles, parsed.modelProfiles)
+    if (parsed.refSources !== undefined) Object.assign(config.refSources, parsed.refSources)
     delete parsed.profiles
     delete parsed.modelProfiles
+    delete parsed.refSources
     Object.assign(config, parsed)
   }
   for (const [model, name] of Object.entries(config.modelProfiles)) {
@@ -424,6 +560,9 @@ export function resolveConfig(layers: { package?: unknown; options?: unknown; us
   }
   if (config.defaultProfile.length > 0 && config.profiles[config.defaultProfile] === undefined) {
     throw new Error(`config: defaultProfile names profile "${config.defaultProfile}", which is not defined`)
+  }
+  if (config.defaultRefSource.length > 0 && config.refSources[config.defaultRefSource] === undefined) {
+    throw new Error(`config: defaultRefSource names source "${config.defaultRefSource}", which is not defined`)
   }
   return config
 }

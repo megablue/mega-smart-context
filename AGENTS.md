@@ -1,9 +1,12 @@
 # AGENTS.md
 
-**Before you grep, glob or open a source file: read `HANDOFF.md`, then
-`docs/features/index.html`, then only the feature page(s) for the area you are
-about to change. The feature pages name the files, functions and tests you
-would otherwise hunt for; the code comes after them, not before.**
+**Before you grep, glob or open a source file: read `HANDOFF.md`, then ask
+gortex. The gortex MCP server has this repo indexed; `explore` (localize or
+task), `search_symbols` and `get_symbol_source` name the files, symbols, call
+sites and tests you would otherwise hunt for. If gortex is not connected
+(`opencode mcp list`), fall back to `docs/features/index.html` and only the
+feature page(s) for the area you are about to change - the code comes after
+them, not before.**
 
 mega-smart-context is a plugin for the OpenCode 2.0 CLI (TypeScript, ESM) that
 hands context management to the model: every request is rebuilt from a
@@ -28,9 +31,15 @@ wrong.
 
 ## Read first
 
-`HANDOFF.md` holds the current state; if it is missing, carry on with the
-feature map and the code. Then `docs/features/index.html` - the feature map -
-and only the feature doc(s) for what you are about to change.
+`HANDOFF.md` holds the current state; if it is missing, carry on.
+
+Then ask gortex, not the filesystem: this repo is tracked by the gortex daemon,
+so `explore` with `operation: "localize"` locates code for a lookup and
+`operation: "task"` returns evidence for a diagnosis or a change; one known
+symbol comes from `search_symbols` then `get_symbol_source`, and references
+from `find_usages` / `get_callers`. Only when gortex is unavailable does the
+feature map become the entry point: `docs/features/index.html`, then only the
+feature doc(s) for what you are about to change.
 `docs/SPEC.md` is user-visible behavior; this file is process and hard rules;
 the feature docs are the map, the mechanism and the traps.
 
@@ -150,16 +159,19 @@ the gate rather than a nicety.
   follow-up commit is the one that gets skipped. Pure refactors with no
   behavior, mechanism, config or test change need no doc edit - do not churn
   the map.
-- **Read the map before the code, and keep the map worth reading.** A feature
+- **Ask gortex before the code, and keep the map worth reading.** A feature
   page is an anti-hunting payload: the file, type, function and test names for
-  one area, and the traps that cost someone an afternoon. Opening the source
-  first and writing the page afterwards spends the tokens twice. If a page is
-  wrong, fix it in the same commit rather than working around it - a map
-  nobody trusts is worse than no map.
+  one area, and the traps that cost someone an afternoon. Gortex answers the
+  same question from the indexed graph (`explore`, `search_symbols`,
+  `get_symbol_source`); opening the source first and writing the page
+  afterwards spends the tokens twice. If a page is wrong, fix it in the same
+  commit rather than working around it - a map nobody trusts is worse than no
+  map.
 - **Search the map in the same breath as the code.** A grep for a feature, a
-  symbol or a behaviour runs over `docs/features/` too: the feature pages name
-  the identifiers and the tests, so the page you need is usually one hop from
-  the hit.
+  symbol or a behaviour runs over `docs/features/` too, and gortex's
+  `search_symbols` turns the same question into one hop. The feature pages
+  name the identifiers and the tests, so either path lands next to the page
+  you need.
 - **`HANDOFF.md` is refreshed at the end of a session, not per commit.** It
   carries what only the passing session knows - open threads, next steps, the
   last thing delivered - under an `As of` stamp. It is allowed to lag the tip:

@@ -88,15 +88,22 @@ export interface StoragePort {
 }
 
 /**
- * Resolve one section of one feature-map page.
+ * One place a stored pointer can be expanded from.
  *
- * The core does not know where `docs/features/` lives; the adapter resolves the
- * page against the session's directory and returns the section text, or
- * `undefined` when the page or the section is absent. Keeping this behind a port
- * is what lets a non-OpenCode host share `refs.ts` unchanged.
+ * The core does not know whether the pointer lives in `docs/features/`, in a
+ * Gortex-indexed graph or behind an arbitrary repo-map command; the adapter
+ * resolves the page against the session's directory and returns the text the
+ * model would otherwise have pasted, or `undefined` when the page or the
+ * section is absent. Keeping this behind a port is what lets a non-OpenCode
+ * host share `refs.ts` unchanged, and what lets one install carry several
+ * sources at once.
  */
-export interface FeatureMapPort {
-  readSection(root: string, page: string, section: string): Promise<string | undefined>
+export interface RefSourcePort {
+  /** The id a `RefEntry.source` names: `map`, `gortex`, or a configured command. */
+  readonly id: string
+  /** Fallback order when no source is named: lower resolves first. */
+  readonly priority: number
+  resolve(root: string, page: string, section: string): Promise<string | undefined>
 }
 
 // ---------------------------------------------------------------------------
@@ -109,12 +116,43 @@ export interface PlanStep {
   text: string
 }
 
-/** A feature-map pointer plus the model's own one-line gist. */
+/**
+ * A project pointer plus the model's own one-line gist.
+ *
+ * `source` names the resolver that expands it (`map`, `gortex`, or a
+ * configured command). A record written before sources existed has none; it
+ * normalizes to `map` on load, so the pointer keeps its meaning.
+ */
 export interface RefEntry {
+  source: string
   page: string
   section: string
   gist: string
   tokens: number
+}
+
+/**
+ * One configured source of project pointers.
+ *
+ * `kind` decides which resolver the adapter builds; the option keys below are
+ * only meaningful for the kind that names them, and the parser rejects a key on
+ * the wrong kind rather than accepting it and ignoring it.
+ */
+export interface RefSourceConfig {
+  kind: "map" | "gortex" | "command"
+  enabled: boolean
+  /** Fallback order: lower resolves first when no source is named. */
+  priority: number
+  /** `gortex`: the binary; empty means `GORTEX_BIN`, PATH, then the default install. */
+  bin?: string
+  /** `gortex`: hard cap on one resolve, in milliseconds. */
+  timeoutMs?: number
+  /** `map`: the directory under the repository root. */
+  dir?: string
+  /** `command`: argv after the binary; `{page}` and `{section}` are substituted. */
+  argv?: string[]
+  /** `command`: working directory, relative to the repository root. */
+  cwd?: string
 }
 
 /**

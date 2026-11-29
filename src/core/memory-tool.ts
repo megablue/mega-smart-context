@@ -29,9 +29,9 @@ import { MEMORY_KEYS, applyPatch, parsePatch } from "./schema.ts"
 import { captureMemory, capturePurge, purgeWithUndo } from "./undo.ts"
 import type { SessionStore } from "./state.ts"
 import { StoreConflictError } from "./state.ts"
-import type { FeatureMapPort, Memory, SessionRecord } from "./types.ts"
+import type { Memory, RefSourcePort, SessionRecord } from "./types.ts"
 import { MAX_DIRECTIVES_DISMISSED, directiveKey } from "./directives.ts"
-import { refVerdict } from "./refs.ts"
+import { byPriority, refVerdict } from "./refs.ts"
 import { turnOutline, turnPage } from "./view.ts"
 
 export interface MemoryToolInput {
@@ -41,6 +41,7 @@ export interface MemoryToolInput {
   id?: unknown
   page?: unknown
   section?: unknown
+  source?: unknown
   gist?: unknown
   turn?: unknown
   remove?: unknown
@@ -61,7 +62,7 @@ export interface MemoryToolRequest extends MemoryToolInput {
 export interface MemoryToolDeps {
   readonly store: SessionStore
   readonly config: ResolvedConfig
-  readonly featureMap?: FeatureMapPort
+  readonly refSources?: readonly RefSourcePort[]
   readonly root?: string
   /** The spawning session of the given session, when the host tracks one. */
   readonly parentOf?: (sessionID: string) => Promise<string | undefined>
@@ -83,7 +84,7 @@ export const TOOL_HELP = `smart_context actions:
 - stats - memory/working/archive usage
 - compact - fold the append-only update log into a new checkpoint and reset the window
 - extend { reason } - when the state note says the pool is near its cap, double this era's working pool (clamped by the model window); write the continuation brief first, finish only the current atomic step, then fold
-- ref { page, section, gist } - store a feature-map pointer and compare costs
+- ref { page, section?, gist, source? } - store a project pointer (feature map, gortex or a configured command) and compare costs; section is omitted for a whole symbol or artifact
 - archive { turn, gist, keepRaw? } - move a pending turn to the archive; without keepRaw the raw is discarded
 - purge { turn? | query? } - delete a pending/archived turn, or matching entries
 - recall { query, lost:true, limit?, from? } - search the archive only when a fact is missing; from:"parent" searches the spawning session's archive
@@ -323,18 +324,41 @@ async function addRef(
 ): Promise<MemoryToolOutcome> {
   if (!config.refs) return { text: "smart_context: refs are disabled in this install", ok: false }
   const page = str(request.page)
-  const section = str(request.section)
+  const section = str(request.section) ?? "*"
   const gist = str(request.gist)
-  if (page === undefined || section === undefined || gist === undefined) {
-    return { text: "smart_context: ref needs page, section and gist", ok: false }
+  if (page === undefined || gist === undefined) {
+    return { text: "smart_context: ref needs page and gist (section is optional)", ok: false }
   }
-  const sectionText = deps.featureMap === undefined ? undefined : await deps.featureMap.readSection(deps.root ?? "", page, section)
+  const requested = str(request.source)
+  const sources = deps.refSources ?? []
+  const root = deps.root ?? ""
+  let source = requested ?? config.defaultRefSource
+  let sectionText: string | undefined
+  const named = sources.find((candidate) => candidate.id === source)
+  if (named !== undefined) sectionText = await named.resolve(root, page, section)
+  if (sectionText === undefined && requested === undefined) {
+    // No source was named and the default did not answer: walk the registry in
+    // priority order. An explicit source never falls through, because a failure
+    // the model asked for is a failure it should see rather than a quiet switch.
+    for (const candidate of byPriority(sources)) {
+      if (candidate.id === named?.id) continue
+      const text = await candidate.resolve(root, page, section)
+      if (text !== undefined) {
+        source = candidate.id
+        sectionText = text
+        break
+      }
+    }
+  }
+  if (source.length === 0) source = "none"
   const verdict = refVerdict(gist, sectionText, config.charsPerToken)
-  const entry = { page, section, gist, tokens: verdict.gistTokens }
+  const entry = { source, page, section, gist, tokens: verdict.gistTokens }
 
   migrateAppend(record)
   const before = record.memory.refs.map((ref) => ({ ...ref }))
-  const index = record.memory.refs.findIndex((ref) => ref.page === page && ref.section === section)
+  const index = record.memory.refs.findIndex(
+    (ref) => ref.source === source && ref.page === page && ref.section === section,
+  )
   if (index >= 0) record.memory.refs[index] = entry
   else record.memory.refs.push(entry)
 
@@ -364,9 +388,11 @@ async function addRef(
           : "the gist is longer than the section; inline the section instead"),
     )
   } else {
-    lines.push("section not found in docs/features; the pointer was stored but cannot be expanded. Check the page name with feature_map.")
+    lines.push(
+      `no source could expand this pointer; it was stored with source "${source}" but resolves to nothing. Check the page name, or declare the source in refSources.`,
+    )
   }
-  lines.push(`stored ref ${page}#${section}`)
+  lines.push(`stored ref ${section === "*" ? page : `${page}#${section}`} (${source})`)
   lines.push(usage(record, config))
   return { text: lines.join("\n"), ok: true }
 }
@@ -625,7 +651,7 @@ export async function runMemoryTool(
         return {
           text:
             "smart_context: recall is for a fact you are missing. Set lost:true only when the answer is not in memory or the working window. " +
-            "If you are exploring, use feature_map or read the file instead.",
+            "If you are exploring, use a project pointer or read the file instead.",
           ok: false,
         }
       }
