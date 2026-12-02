@@ -4,7 +4,7 @@
   "workingTokens": 200000,
   "compactKeepTokens": 20000,
   "rebuildOnCompaction": false,
-  "windowExtend": true,
+  "windowExtend": false,
   "windowExtendFactor": 2,
   "windowWarnPercent": 80,
   "charsPerToken": 4,

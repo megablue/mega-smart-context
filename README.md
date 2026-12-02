@@ -91,7 +91,7 @@ The settings a user normally touches:
 | `workingTokens` | `200000` | cap on the verbatim working window, estimated |
 | `compactKeepTokens` | `20000` | verbatim turns a fold keeps, estimated |
 | `rebuildOnCompaction` | `false` | rebuild the retained tail's bytes at a fold |
-| `windowExtend` | `true` | allow one working-pool extension per era |
+| `windowExtend` | `false` | allow one working-pool extension per era (opt-in) |
 | `windowExtendFactor` | `2` | requested extension multiplier, clamped 1.1..4 and by the model window |
 | `windowWarnPercent` | `80` | pool percent at which the note offers extend or fold, clamped 50..95 |
 | `archiveMaxTurns` | `200` | turns kept in the archive before the oldest are dropped |

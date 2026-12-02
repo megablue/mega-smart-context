@@ -1567,11 +1567,13 @@ ok(
   "the adapter forwards reason to extend",
 )
 
+ok(resolveConfig({}).windowExtend === false, "window extension is off by default")
+
 const unknownWindowStore = new SessionStore()
 const unknownWindowDeps = {
   store: unknownWindowStore,
   config: resolveConfig({
-    options: { contextLayout: "append", memoryTokens: 1000, workingTokens: 3000, defaultProfile: "" },
+    options: { contextLayout: "append", memoryTokens: 1000, workingTokens: 3000, windowExtend: true, defaultProfile: "" },
   }),
 }
 await buildPayload(

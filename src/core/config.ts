@@ -45,7 +45,7 @@ export interface ResolvedConfig {
    *
    * The grant is clamped by the model window, so a session can never buy itself
    * past the provider's compaction ceiling. Off means the note only offers the
-   * checkpoint; the model cannot extend.
+   * checkpoint; the model cannot extend. Off by default: the extension is opt-in.
    */
   windowExtend: boolean
   /** How much larger the pool becomes on a grant; 1.1..4, rounded to 2dp. */
@@ -158,7 +158,7 @@ export const DEFAULT_CONFIG: ResolvedConfig = {
   workingTokens: 200_000,
   compactKeepTokens: 20_000,
   rebuildOnCompaction: false,
-  windowExtend: true,
+  windowExtend: false,
   windowExtendFactor: 2,
   windowWarnPercent: 80,
   charsPerToken: 4,
