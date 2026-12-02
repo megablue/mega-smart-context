@@ -310,3 +310,31 @@ mechanisms and traps.
 - **The README is for users.** Implementation detail belongs in `docs/SPEC.md`
   for behavior and here for working knowledge, and the user must be consulted
   before technical detail is added to the README.
+
+<!-- gortex:communities:start -->
+## Community Skills
+
+| Area | Description | Explore |
+|------|-------------|---------|
+| Core 4 Dirs | 362 symbols | `analyze(operation:"communities", id:"community-20")` |
+| Core 1 Dirs Push | 272 symbols | `analyze(operation:"communities", id:"community-45")` |
+| Core 3 Dirs Runmemorytool | 214 symbols | `analyze(operation:"communities", id:"community-40")` |
+| Core 3 Dirs Openstatus | 145 symbols | `analyze(operation:"communities", id:"community-88")` |
+| Core 3 Dirs Save | 139 symbols | `analyze(operation:"communities", id:"community-42")` |
+| Core 2 Dirs Normalizerecord | 134 symbols | `analyze(operation:"communities", id:"community-58")` |
+| Core 3 Dirs Runcontextcommand | 131 symbols | `analyze(operation:"communities", id:"community-55")` |
+| Core 2 Dirs Slice | 108 symbols | `analyze(operation:"communities", id:"community-19")` |
+| Core 2 Dirs Erodetoolresults | 100 symbols | `analyze(operation:"communities", id:"community-80")` |
+| Core 2 Dirs Waitforservice | 96 symbols | `analyze(operation:"communities", id:"community-47")` |
+| Core 3 Dirs Isplainobject | 83 symbols | `analyze(operation:"communities", id:"community-71")` |
+| Core Capturememory | 83 symbols | `analyze(operation:"communities", id:"community-75")` |
+| Core 2 Dirs Evidencefor | 78 symbols | `analyze(operation:"communities", id:"community-24")` |
+| Core 1 Dirs Isfinite | 76 symbols | `analyze(operation:"communities", id:"community-59")` |
+| Scripts 3 Dirs | 67 symbols | `analyze(operation:"communities", id:"community-0")` |
+| Scripts Run | 62 symbols | `analyze(operation:"communities", id:"community-4")` |
+| Scripts 1 Dirs Push | 61 symbols | `analyze(operation:"communities", id:"community-2")` |
+| Adapters Opencode 3 Dirs | 55 symbols | `analyze(operation:"communities", id:"community-12")` |
+| Core Foldobservations | 52 symbols | `analyze(operation:"communities", id:"community-22")` |
+| Core 2 Dirs Runcontexttransform | 50 symbols | `analyze(operation:"communities", id:"community-11")` |
+
+<!-- gortex:communities:end -->
