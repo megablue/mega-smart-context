@@ -5,32 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="opencode-feature-map">
 <title>Context handoff - the request the model actually sees — feature map</title>
-<style>
-:root{color-scheme:light dark;--fg:#1d2433;--muted:#5b6475;--bg:#fff;--line:#d8dee9;--accent:#0b6e99;--warn:#8a5a00;--code:#f4f6fa}
-@media (prefers-color-scheme:dark){:root{--fg:#e6eaf2;--muted:#9aa4b8;--bg:#11151c;--line:#2b3342;--accent:#6cc4e8;--warn:#e0b25c;--code:#1a202a}}
-*{box-sizing:border-box}
-body{margin:0 auto;max-width:60rem;padding:2rem 1.25rem 4rem;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,Segoe UI,sans-serif}
-h1,h2,h3{line-height:1.25;margin:2rem 0 .75rem}
-h1{font-size:1.9rem;border-bottom:2px solid var(--line);padding-bottom:.4rem}
-h2{font-size:1.35rem}
-h3{font-size:1.08rem;color:var(--muted)}
-p,ul,ol,table,pre,blockquote{margin:.75rem 0}
-a{color:var(--accent)}
-code{background:var(--code);padding:.1em .3em;border-radius:.25rem;font-size:.92em}
-pre{background:var(--code);border:1px solid var(--line);border-radius:.4rem;padding:.8rem 1rem;overflow:auto}
-pre code{background:none;padding:0}
-pre.verbatim{border-left:4px solid var(--warn)}
-pre.verbatim::before{content:"verbatim — " attr(data-why);display:block;color:var(--warn);font:600 .78rem/1.4 ui-monospace,monospace;margin-bottom:.5rem;white-space:pre-wrap}
-pre.pseudo{border-left:4px solid var(--accent)}
-pre.mermaid{background:var(--bg);border:1px dashed var(--line)}
-p.status{color:var(--muted);font-size:.92rem}
-table{border-collapse:collapse;width:100%}
-th,td{border:1px solid var(--line);padding:.4rem .6rem;text-align:left;vertical-align:top}
-th{background:var(--code)}
-blockquote{margin-left:0;padding-left:1rem;border-left:3px solid var(--line);color:var(--muted)}
-hr{border:0;border-top:1px solid var(--line);margin:2rem 0}
-.lede{color:var(--muted)}
-</style>
+<link rel="stylesheet" href="../htmldoc.css">
 </head>
 <body>
 <article class="map">
@@ -95,7 +70,7 @@ hr{border:0;border-top:1px solid var(--line);margin:2rem 0}
 </section>
 <section id="config-keys-ui">
 <h2>Config keys / UI</h2>
-<table><thead><tr><th>Key</th><th>Default</th><th>Effect</th></tr></thead><tbody><tr><td><code>memoryTokens</code></td><td>100000</td><td>cap used by <code>budgetOf</code> and the tool&#39;s write check; the checkpoint + update share of the pool</td></tr><tr><td><code>workingTokens</code></td><td>200000</td><td>cap for the verbatim tail; the turns share of the pool</td></tr><tr><td><code>windowExtend</code></td><td>true</td><td>allow one working-pool extension per era</td></tr><tr><td><code>windowExtendFactor</code></td><td>2</td><td>requested multiplier, clamped 1.1..4 and by the model window</td></tr><tr><td><code>windowWarnPercent</code></td><td>80</td><td>effective-pool percent that offers extend or fold, clamped 50..95</td></tr><tr><td><code>charsPerToken</code></td><td>4</td><td>estimate divisor</td></tr><tr><td><code>maxResultChars</code></td><td>4000</td><td>per-result erosion limit</td></tr><tr><td><code>subagents</code></td><td>true</td><td>whether a child session is transformed</td></tr></tbody></table>
+<table><thead><tr><th>Key</th><th>Default</th><th>Effect</th></tr></thead><tbody><tr><td><code>memoryTokens</code></td><td>100000</td><td>cap used by <code>budgetOf</code> and the tool&#39;s write check; the checkpoint + update share of the pool</td></tr><tr><td><code>workingTokens</code></td><td>200000</td><td>cap for the verbatim tail; the turns share of the pool</td></tr><tr><td><code>windowExtend</code></td><td>false</td><td>allow one working-pool extension per era (opt-in)</td></tr><tr><td><code>windowExtendFactor</code></td><td>2</td><td>requested multiplier, clamped 1.1..4 and by the model window</td></tr><tr><td><code>windowWarnPercent</code></td><td>80</td><td>effective-pool percent that offers extend or fold, clamped 50..95</td></tr><tr><td><code>charsPerToken</code></td><td>4</td><td>estimate divisor</td></tr><tr><td><code>maxResultChars</code></td><td>4000</td><td>per-result erosion limit</td></tr><tr><td><code>subagents</code></td><td>true</td><td>whether a child session is transformed</td></tr></tbody></table>
 <p>The block&#39;s first line is the UI: <code>memory 62.4k/100k est · working 31.1k/200k est · refs 3 · pending 1 · archive 41</code>, plus <code>OVER CAP</code> when either side is over. In append mode the tail state note always carries the cap and the percentage: <code>pool 42k/70k · 60% (snapshot 8k · updates 4k · turns 30k)</code>.</p>
 <p>A pass uses the session&#39;s effective config, which may be a profile&#39;s numbers rather than these base values; the choice and the caps are resolved once at the top of <code>buildPayload</code>, never stored. See <code>profiles.html</code>.</p>
 </section>

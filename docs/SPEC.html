@@ -6,50 +6,7 @@
 <title>mega-smart-context - behavior spec</title>
 <meta name="generator" content="html-as-doc">
 <meta name="doc-source" content="docs/SPEC.md">
-<style>
-:root{color-scheme:light dark;--fg:#1d2433;--muted:#5b6475;--bg:#fff;--panel:#f7f9fc;--line:#d8dee9;--accent:#0b6e99;--code:#f4f6fa;--warn:#8a5a00}
-@media (prefers-color-scheme:dark){:root{--fg:#e6eaf2;--muted:#9aa4b8;--bg:#11151c;--panel:#161c25;--line:#2b3342;--accent:#6cc4e8;--code:#1a202a;--warn:#e0b25c}}
-*{box-sizing:border-box}
-body{margin:0 auto;max-width:54rem;padding:2.5rem 1.25rem 5rem;background:var(--bg);color:var(--fg);font:16px/1.65 system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-text-size-adjust:100%}
-main{display:block}
-h1,h2,h3,h4{line-height:1.25;margin:2.2rem 0 .8rem;scroll-margin-top:1rem}
-section{scroll-margin-top:1rem}
-h1{font-size:1.95rem;border-bottom:2px solid var(--line);padding-bottom:.45rem;margin-top:0}
-h2{font-size:1.4rem;border-bottom:1px solid var(--line);padding-bottom:.3rem}
-h3{font-size:1.12rem}
-h4{font-size:1rem;color:var(--muted)}
-p,ul,ol,table,pre,blockquote{margin:.8rem 0}
-a{color:var(--accent);text-decoration-thickness:.06em;text-underline-offset:.15em}
-a:hover{text-decoration-style:dotted}
-code{background:var(--code);padding:.12em .34em;border-radius:.25rem;font:0.9em/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-pre{position:relative;background:var(--code);border:1px solid var(--line);border-radius:.45rem;padding:.85rem 1rem;overflow:auto}
-pre code{background:none;padding:0;font-size:.875rem;line-height:1.55}
-pre.code[data-lang]::before{content:attr(data-lang);position:absolute;top:0;right:0;padding:.15rem .5rem;border-left:1px solid var(--line);border-bottom:1px solid var(--line);border-radius:0 .45rem 0 .45rem;background:var(--panel);color:var(--muted);font:600 .68rem/1.4 ui-monospace,monospace;text-transform:lowercase;letter-spacing:.03em}
-pre.verbatim{border-left:4px solid var(--warn)}
-pre.verbatim::before{content:"verbatim — " attr(data-why);display:block;color:var(--warn);font:600 .76rem/1.4 ui-monospace,monospace;margin-bottom:.5rem;white-space:pre-wrap}
-pre.mermaid{background:var(--bg);border:1px dashed var(--line)}
-table{border-collapse:collapse;width:100%;display:block;overflow:auto}
-th,td{border:1px solid var(--line);padding:.45rem .7rem;text-align:left;vertical-align:top}
-th{background:var(--code);font-weight:600}
-blockquote{margin-left:0;padding:.1rem 0 .1rem 1rem;border-left:3px solid var(--line);color:var(--muted)}
-blockquote>:first-child{margin-top:0}
-blockquote>:last-child{margin-bottom:0}
-hr{border:0;border-top:1px solid var(--line);margin:2.4rem 0}
-ul,ol{padding-left:1.6rem}
-li{margin:.25rem 0}
-li>ul,li>ol{margin:.25rem 0}
-li.task{list-style:none;margin-left:-1.35rem}
-li.task input{margin-right:.5rem}
-img{max-width:100%;height:auto}
-.doc-header{color:var(--muted);font-size:.82rem;margin-bottom:2rem;display:flex;flex-wrap:wrap;gap:.4rem .75rem;align-items:baseline}
-.doc-header .doc-kicker{margin:0}
-.doc-header code{font-size:.95em}
-.doc-footer{margin-top:3.5rem;padding-top:1rem;border-top:1px solid var(--line);color:var(--muted);font-size:.8rem}
-.doc-footer p{margin:.25rem 0}
-.skip-link{position:absolute;left:-999px}
-.skip-link:focus{left:1rem;top:1rem;background:var(--panel);padding:.5rem;border-radius:.3rem;z-index:9}
-@media print{:root{--bg:#fff;--fg:#000}body{max-width:none;padding:0}.doc-header,.doc-footer{color:#444}pre,table,blockquote{break-inside:avoid}}
-</style>
+<link rel="stylesheet" href="htmldoc.css">
 </head>
 <body>
 <a class="skip-link" href="#content">Skip to content</a>
