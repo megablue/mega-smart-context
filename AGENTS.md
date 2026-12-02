@@ -40,6 +40,29 @@ symbol comes from `search_symbols` then `get_symbol_source`, and references
 from `find_usages` / `get_callers`. Only when gortex is unavailable does the
 feature map become the entry point: `docs/features/index.html`, then only the
 feature doc(s) for what you are about to change.
+
+Gortex has this repo indexed; call it before grep/glob/read, and give it more
+than one try. The shapes that work on this server:
+
+- `search({operation:"symbols", query:"MatchSession"})` — symbols by name
+- `search({operation:"text", query:"artVersion"})` — literal code search
+- `search({operation:"files", query:"EventTranslator"})` — files by name
+- `explore({operation:"localize", task:"where is X"})` — locate, then answer
+- `explore({operation:"task", task:"why does X …"})` — diagnosis or change
+- `read({operation:"file", target:{file:"src/…"}})`
+- `read({operation:"source", target:{symbol:"src/…::Type.Method"}})`
+- `analyze({kind:"architecture"})` — no `target`; `analyze` takes `kind` and
+  `options` only, so `target:{}` is rejected as empty
+
+One call at a time: the facade is single-flight per session, so a second
+`explore`/`search` in the same `execute` batch returns
+`localization_complete`. On `invalid_argument`, fetch the real schema with
+`capabilities({detail:"schema", domain:"<domain>", operation:"<op>"})` and
+retry once; on `view_building`, wait for the indexer and retry once. Two failed
+calls — not one — are the reason to fall back to `read` or the feature docs.
+The view is bound to the directory the session was opened in, so a call made
+from a parent folder never resolves.
+
 `docs/SPEC.md` is user-visible behavior; this file is process and hard rules;
 the feature docs are the map, the mechanism and the traps.
 
