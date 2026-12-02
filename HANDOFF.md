@@ -4,11 +4,11 @@ Next: ask gortex first (`explore` to localize or diagnose, `search_symbols` + `g
 
 **A snapshot, not a source of truth.** This file goes stale by design. If it disagrees with the code, the code is right. The process doc is `AGENTS.md`, the feature map is `docs/features/` and the behavior spec is `docs/SPEC.html`. This file is the volatile one - it exists so a new session knows *where things stand*, not *how they work*.
 
-As of `main` - 2026-11-29.
+As of `main` - 2026-12-03.
 
 ## State
 
-- **Headroom delta integrated (12/03).** `headroom` was a fresh clone on 11/22 that was never pulled; the 11/27 idea read was 52 commits behind upstream. Pulled 84 commits (`e27f0d9` -> `127a0732`, v0.45.0) and took four ideas: a file read (`read`, `cat`/`head`/`tail`/`nl`/`sed -n`/`git show REV:PATH`/`Get-Content`) is no longer eroded; `compactLines` keeps an error line once and counts only the middle lines it drops; `mergeRaw` pins entries whose markers are still in the request; `applyPatch` is all-or-nothing. Gate: typecheck, smoke 800, install 17, version check.
+- **Headroom delta integrated (12/03).** `headroom` was a fresh clone on 11/22 that was never pulled; the 11/27 idea read was 52 commits behind upstream. Pulled 84 commits (`e27f0d9` -> `127a0732`, v0.45.0) and took four ideas: a file read (`read`, `cat`/`head`/`tail`/`nl`/`sed -n`/`git show REV:PATH`/`Get-Content`) is no longer eroded; `compactLines` keeps an error line once and counts only the middle lines it drops; `mergeRaw` pins entries whose markers are still in the request; `applyPatch` is all-or-nothing. Committed as `ce4b4db` (v0.3.42, stamped by the pre-commit hook) and pushed; gate: typecheck, smoke 800, install 17, version check.
 
 - **Refs have a source registry, and Gortex is the default (11/29).** `ref` no longer talks only to `docs/features/`: `RefEntry` carries a `source`, `refSources` is a registry merged by name (each `kind` is `map`, `gortex` or `command`, strict per-kind keys), and `defaultRefSource` is `gortex` with a fallback through the other sources in `priority` order. An explicit `source` never falls through. The gortex source resolves `gortex:symbol:`, `gortex:task:` and `gortex:file:` through the CLI bounded at 5s; a missing binary, exit 75 (repo still loading) and a miss are all `found:false`. A bare `src/file.ts::Symbol` retries once with `<basename(root)>/` prefixed, because the graph id carries the repository name. The command kind runs argv with `{page}`/`{section}` substituted and no shell. `section` is optional (`*`), the rendered hint is `refHint` per source, and a session with no source at all still stores the pointer. Measured 11/29: `gortex node` 0.44s; `gortex explore` hit its own 59s deadline while the daemon was busy; `gortex wakeup` is workspace-scoped (its digest for this repository listed `Origins2win` and `OriginsDeckTracker` symbols), so there is no `gortex:repo` selector and no project-facts digest - `projectFacts` stays learned-facts only. Commits `6fe2502` (v0.3.35) and `d62fd95` (v0.3.36); gate: typecheck, smoke 789, install 17, version check. Not exercised live yet: `npm run plugin:install` plus a reload, then one `ref` with a real `gortex:symbol:` pointer.
 
@@ -84,6 +84,7 @@ As of `main` - 2026-11-29.
 
 ## Open threads
 
+- **The 12/03 headroom changes are not installed yet (12/03).** The user-scope copy predates `ce4b4db`; run `npm run plugin:install` (the host re-imports at the next pass), then check live that a real `read` result over `maxResultChars` stays whole, a raw marker survives a trim, and an invalid patch is rejected as a whole.
 - **The corrected extension has not been granted yet (11/27).** The math, its tests and the docs changed after this era's 400k grant; the next `action:"extend"` after the fold is what proves the 300k shape live.
 - **The mode is verified live (11/27).** `npm run plugin:install` was enough — the host
   reloaded the copy without a restart. This session's record carries `mode: "build"`
@@ -114,6 +115,6 @@ As of `main` - 2026-11-29.
 
 - **`node_modules/` is ignored; `package-lock.json` is tracked** (the pre-commit hook stamps its version fields too).
 - Run `npm run hooks` once per clone: it sets `core.hooksPath=.githooks`, which is what makes the pre-commit stamp and the `commit-msg` forward fire. This clone has it set.
-- The user-scope copy at `~/.config/opencode/plugins/mega-smart-context` holds the shippable set (34 files, `tui.ts` and `sessions.ts` join the analyzer scripts) and is kept in sync by `npm run plugin:install` after any edit (no restart needed - the host re-imports from disk at the next pass).
+- The user-scope copy at `~/.config/opencode/plugins/mega-smart-context` holds the shippable set (34 files, `tui.ts` and `sessions.ts` join the analyzer scripts) and is kept in sync by `npm run plugin:install` after any edit (no restart needed - the host re-imports from disk at the next pass). The copy predates `ce4b4db`; run `npm run plugin:install` before testing the 12/03 changes.
 - `.opencode/plugin/` - empty; the project-scope copy was removed (the user scope is the install), and `.gitignore` covers it.
 - `.git` is present (branch `main`); `origin` is https://github.com/megablue/mega-smart-context.git (pushed, default `main`); no tags.
