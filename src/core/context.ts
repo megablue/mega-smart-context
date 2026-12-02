@@ -25,9 +25,9 @@ import { applyProfile, choiceLabel, chooseProfile, stampModel } from "./profiles
 import { AGGRESSIVE_LOOP_GUARD_ENVELOPE, updateLoopGuard } from "./loopguard.ts"
 import { ensureProjectFacts, foldProjectFacts, type ProjectSessionDeps } from "./project-session.ts"
 import { foldToolUsage, noteOfferedTools } from "./tool-usage.ts"
-import { mergeRaw, type RawDraft } from "./raw.ts"
+import { mergeRaw, rawIdsIn, type RawDraft } from "./raw.ts"
 import { trimHistory, upsertNotices, type SessionStore } from "./state.ts"
-import type { Message, MemoryUpdate, PassSample, SessionRecord, SystemPart } from "./types.ts"
+import type { Message, MemoryUpdate, PassSample, SessionRecord, SystemPart, ToolResultPart } from "./types.ts"
 import { applyRevert, noteTurn, undoLine } from "./undo.ts"
 import {
   INJECTED_PREFIX,
@@ -41,6 +41,7 @@ import {
   splitNotices,
   supersededReads,
   turnSpans,
+  valueText,
   type TurnSpan,
   modeOfAgent,
 } from "./view.ts"
@@ -772,7 +773,18 @@ async function buildAppendPlan(options: AppendPlanInput): Promise<ContextPlan> {
   if (noticesText !== undefined) system.push({ type: "text", text: noticesText })
 
   if (rawDrafts.size > 0 || record.raw !== undefined) {
-    record.raw = mergeRaw(record.raw, rawDrafts.values(), now())
+    // A marker replayed in this payload promises its original. Collect the ids
+    // the payload still shows before trimming, so a capped or expired entry
+    // cannot vanish while the model can read its marker and ask for it.
+    const promised = new Set<string>()
+    for (const message of messages) {
+      for (const part of message.content) {
+        if (part.type === "tool-result") {
+          for (const id of rawIdsIn(valueText(part as ToolResultPart))) promised.add(id)
+        }
+      }
+    }
+    record.raw = mergeRaw(record.raw, rawDrafts.values(), now(), promised)
   }
 
   await deps.store.save(input.sessionID, record)

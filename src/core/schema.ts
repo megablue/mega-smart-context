@@ -219,19 +219,9 @@ function normalizeRefs(value: unknown, errors: string[]): RefEntry[] {
   return refs
 }
 
-/**
- * Apply one patch over the memory.
- *
- * The base is never mutated. `null` resets a top-level key; inside a map it
- * deletes that one entry. Arrays replace wholesale. Invalid values are reported
- * in `errors` and leave the previous value in place, so one malformed entry does
- * not discard the rest of an otherwise good patch.
- */
-export function applyPatch(memory: Memory, patch: unknown): PatchResult {
-  if (!isPlainObject(patch)) {
-    return { memory: { ...memory }, changed: [], dropped: [], errors: ["the patch must be an object"] }
-  }
-  const next: Memory = {
+/** A patch's working copy: one level deep for the maps, fresh arrays for the lists. */
+function cloneMemory(memory: Memory): Memory {
+  return {
     ...memory,
     directives: memory.directives.map((directive) => ({ ...directive })),
     plan: memory.plan.map((step) => ({ ...step })),
@@ -241,6 +231,22 @@ export function applyPatch(memory: Memory, patch: unknown): PatchResult {
     open: [...memory.open],
     refs: memory.refs.map((ref) => ({ ...ref })),
   }
+}
+
+/**
+ * Apply one patch over the memory.
+ *
+ * The base is never mutated. `null` resets a top-level key; inside a map it
+ * deletes that one entry. Arrays replace wholesale. A patch is all or nothing:
+ * one invalid value rejects the whole patch, so a half-written document cannot
+ * disagree with what the model believes it stored, and a retry cannot duplicate
+ * it. Unknown keys are dropped and reported; they do not block the patch.
+ */
+export function applyPatch(memory: Memory, patch: unknown): PatchResult {
+  if (!isPlainObject(patch)) {
+    return { memory: cloneMemory(memory), changed: [], dropped: [], errors: ["the patch must be an object"] }
+  }
+  const next: Memory = cloneMemory(memory)
   const changed: string[] = []
   const dropped: string[] = []
   const errors: string[] = []
@@ -298,6 +304,10 @@ export function applyPatch(memory: Memory, patch: unknown): PatchResult {
     }
   }
 
+  // All or nothing: a rejected value must not leave the rest of the patch
+  // stored. The model's message and the document have to agree, and a retry
+  // must not duplicate a half-applied change.
+  if (errors.length > 0) return { memory: cloneMemory(memory), changed: [], dropped, errors }
   return { memory: next, changed, dropped, errors }
 }
 

@@ -656,13 +656,13 @@ const rawSessionConfig = resolveConfig({
 })
 const rawSessionID = "raw-session"
 const rawTurn = [
-  user("ru1", "read the data"),
-  assistant("ra1", "reading"),
-  call("ra1", "rc1", "read", { path: "big.txt" }),
-  result("rr1", "rc1", "read", "x".repeat(5_000)),
+  user("ru1", "search the data"),
+  assistant("ra1", "searching"),
+  call("ra1", "rc1", "grep", { pattern: "x" }),
+  result("rr1", "rc1", "grep", "x".repeat(5_000)),
   assistant("ra2", "done"),
-  call("ra2", "rc2", "read", { path: "small.txt" }),
-  result("rr2", "rc2", "read", "ok"),
+  call("ra2", "rc2", "grep", { pattern: "ok" }),
+  result("rr2", "rc2", "grep", "ok"),
 ]
 const rawPlan = await buildPayload(
   { sessionID: rawSessionID, system: [], messages: rawTurn, model: {} },
@@ -689,6 +689,49 @@ const missingRaw = await runMemoryTool(
   { store: rawSessionStore, config: rawSessionConfig },
 )
 ok(!missingRaw.ok && missingRaw.text.includes("no raw result"), "a missing raw id is a normal miss")
+
+// A file read is never shortened: the model needs the exact bytes to edit it.
+// A shell command that reads a file is protected the same way; a search is not.
+const readTurn = [
+  call("rd1", "rdc1", "read", { path: "big.txt" }),
+  result("rdr1", "rdc1", "read", "x".repeat(5_000)),
+  call("rd2", "rdc2", "shell", { command: "cat big.txt" }),
+  result("rdr2", "rdc2", "shell", "y".repeat(5_000)),
+  call("rd3", "rdc3", "shell", { command: "rg TODO src" }),
+  result("rdr3", "rdc3", "shell", "z".repeat(5_000)),
+]
+const readOut = erodeToolResults(readTurn, 1_000)
+ok(readOut.eroded === 1, "only the non-read shell result erodes")
+ok(
+  readOut.messages[1].content[0].result.value.length === 5_000 &&
+    readOut.messages[3].content[0].result.value.length === 5_000,
+  "a read tool and a file-reading shell command keep their bytes",
+)
+ok(readOut.messages[5].content[0].result.value.length <= 1_000, "a search result still erodes")
+
+// A folded log keeps an error line once, even when it sits in the kept head.
+const foldLines = Array.from({ length: 100 }, (_, index) =>
+  index === 1 ? "error: head" : index === 50 ? "error: middle" : `line ${index} ${"p".repeat(20)}`,
+)
+const foldMessage = {
+  id: "fold",
+  role: "tool",
+  content: [
+    { type: "tool-result", id: "foldc", name: "shell", result: { type: "text", value: foldLines.join("\n") } },
+  ],
+}
+const foldDrafts = []
+const foldOut = erodeToolResults([foldMessage], 2_000, { sink: (draft) => foldDrafts.push(draft) })
+const folded = foldOut.messages[0].content[0].result.value
+const countOf = (text, needle) => text.split(needle).length - 1
+ok(countOf(folded, "error: head") === 1 && countOf(folded, "error: middle") === 1, "a folded log never repeats a kept line")
+ok(folded.includes("[93 lines omitted; raw: "), "the fold counts only the middle lines it dropped")
+
+// A marker the payload still replays pins its original past the TTL and the caps.
+ok(
+  mergeRaw(storedRaw, [], 1_000 + RAW_TTL_MS + 1, [rawDrafts[0].id])[rawDrafts[0].id] !== undefined,
+  "a live marker keeps its raw entry past the TTL",
+)
 
 // Content-aware erosion: a JSON array keeps its shape and gets a sentinel row;
 // a log keeps its fatal line. Both leave the original in the raw store.
@@ -2372,6 +2415,22 @@ outcome = await tool.execute({ action: "patch", patch: { notes: "z".repeat(20_00
 ok(outcome.content[0].text.includes("rejected"), "an over-cap memory write is rejected")
 outcome = await tool.execute({ action: "read", key: "notes" }, callContext)
 ok(!outcome.content[0].text.includes("zzzz"), "the rejected write did not land")
+
+// A patch is all or nothing: one bad value rejects the rest, so the stored
+// document never disagrees with what the tool said it stored.
+outcome = await tool.execute(
+  { action: "patch", patch: { goal: "half", facts: { partial: "1" }, plan: [{ text: "", status: "todo" }] } },
+  callContext,
+)
+ok(
+  outcome.content[0].text.includes("patch rejected") && !outcome.content[0].text.includes("smart_context: stored"),
+  "an invalid patch is rejected as a whole",
+)
+ok(outcome.content[0].text.includes("plan[0].text"), "the rejection names the invalid key")
+outcome = await tool.execute({ action: "read", key: "goal" }, callContext)
+ok(outcome.content[0].text.includes("ship v0.1"), "the rejected patch left the goal alone")
+outcome = await tool.execute({ action: "read", key: "facts" }, callContext)
+ok(!outcome.content[0].text.includes("partial"), "the rejected patch stored none of its good keys")
 
 outcome = await tool.execute(
   { action: "ref", page: "context-handoff.md", section: "How & why", gist: "one line" },

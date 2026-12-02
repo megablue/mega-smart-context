@@ -727,18 +727,24 @@ function compactJson(text: string, id: string, limit: number): string | undefine
   return undefined
 }
 
+/** A line a fold must keep once it sits in the middle, away from head and tail. */
+const IMPORTANT_LINE = /(?:^|\b)(?:error|fatal|panic|exception|traceback|failed|denied|warning|warn)\b/i
+
 function compactLines(text: string, id: string, limit: number): string | undefined {
   const lines = text.split("\n")
   if (lines.length < 12) return undefined
-  const important = lines.filter((line) =>
-    /(?:^|\b)(?:error|fatal|panic|exception|traceback|failed|denied|warning|warn)\b/i.test(line),
-  )
-  if (important.length === 0 || important.length >= lines.length - 6) return undefined
   const head = lines.slice(0, 3)
   const tail = lines.slice(-3)
-  const omitted = lines.length - head.length - tail.length
+  // Only the middle is folded. Filtering every line duplicated a kept error
+  // line from the head or tail, and then counted it as omitted when it was not.
+  const middle = lines.slice(head.length, lines.length - tail.length)
+  const important = middle.filter((line) => IMPORTANT_LINE.test(line))
+  if (important.length === 0) return undefined
+  const kept = important.slice(0, 40)
+  if (kept.length === middle.length) return undefined
+  const omitted = middle.length - kept.length
   const marker = `… [${omitted} lines omitted; raw: ${id}]`
-  const out = [...head, ...important.slice(0, 40), marker, ...tail].join("\n")
+  const out = [...head, ...kept, marker, ...tail].join("\n")
   return out.length <= limit ? out : undefined
 }
 
@@ -761,6 +767,46 @@ function compactStructured(text: string, id: string, limit: number): string | un
  */
 function isErrorResult(text: string): boolean {
   return /^(?:error|fatal|panic|exception|traceback|failed|denied|permission denied)\b/i.test(text.trimStart())
+}
+
+/** Tools whose result is the bytes of a file the model may edit. */
+const READ_TOOLS = new Set(["read", "read_file", "readfile", "view_file"])
+
+/** Shell tools: the command decides whether their result is a file read. */
+const READ_SHELL_TOOLS = new Set(["bash", "shell", "run"])
+
+/** A program whose output is file content rather than a report about it. */
+const READ_PROGRAM = /^(?:cat|bat|head|tail|nl|less|more|type|gc|get-content)\b/i
+
+/**
+ * Does this shell command read a file?
+ *
+ * Over-protecting is the safe error here: a result left whole costs tokens, while
+ * a file read cut in the middle costs a bad edit. The command is split on new
+ * lines and separators so `cd x && cat file` is still a read, and
+ * `git show REV:PATH` counts because the versioned file is still a file.
+ * `sed -n` is a range-print; a writing sed is not.
+ */
+export function isReadCommand(command: string): boolean {
+  for (const segment of command.split(/\r?\n|&&|\|\||;/)) {
+    const part = segment.trim()
+    if (part.length === 0) continue
+    if (READ_PROGRAM.test(part)) return true
+    if (/^sed\s+-n\b/i.test(part)) return true
+    if (/^git\s+show\b[^|]*:[^\s]+/i.test(part)) return true
+  }
+  return false
+}
+
+/** Is this call's result a file read that must be replayed exactly? */
+export function isReadCall(name: string, input: unknown): boolean {
+  const tool = name.toLowerCase()
+  if (READ_TOOLS.has(tool)) return true
+  if (!READ_SHELL_TOOLS.has(tool) || input === null || typeof input !== "object") return false
+  const fields = input as { command?: unknown; cmd?: unknown }
+  const command =
+    typeof fields.command === "string" ? fields.command : typeof fields.cmd === "string" ? fields.cmd : ""
+  return command.length > 0 && isReadCommand(command)
 }
 
 export interface ErodeOptions {
@@ -794,6 +840,17 @@ export function erodeToolResults(
     }
   }
 
+  // A file read is replayed exactly: the model needs the bytes to produce a
+  // precise patch, and a raw marker is not a substitute for them. Pair the result
+  // with its call; a result whose call has already left the payload is protected
+  // by its tool name alone.
+  const readIds = new Set<string>()
+  for (const message of messages) {
+    for (const call of toolCalls(message)) {
+      if (isReadCall(call.name, call.input)) readIds.add(call.id)
+    }
+  }
+
   const cut = (text: string, tool: string, raw: string): string => {
     const id = options.sink === undefined ? undefined : rawId(tool, raw)
     if (id !== undefined) options.sink?.({ id, tool, chars: raw.length, text: raw })
@@ -817,6 +874,8 @@ export function erodeToolResults(
       if (part.type !== "tool-result") return part
       const result = part as ToolResultPart
       if (result.id === newestId) return part
+      if (readIds.has(result.id)) return part
+      if (typeof result.name === "string" && READ_TOOLS.has(result.name.toLowerCase())) return part
       const value = result.result?.value
 
       if (result.result?.type === "content" && Array.isArray(value)) {

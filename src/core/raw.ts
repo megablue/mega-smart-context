@@ -83,15 +83,18 @@ export function normalizeRaw(value: unknown): Record<string, RawResult> | undefi
 /**
  * Merge this pass's drafts and trim the store.
  *
- * Newest wins; entries past `RAW_TTL_MS` are dropped, then the oldest entries
- * are shed until the count and character caps hold. The newest entry is always
- * kept, even when it alone exceeds the character cap, because the marker the
- * model just saw must resolve.
+ * Newest wins; entries past `RAW_TTL_MS` are dropped unless the outbound
+ * payload still shows their marker (`keep`), then the oldest entries are shed
+ * until the count and character caps hold. A pinned entry survives both caps:
+ * a marker the model can still read is a promise the store must not break. The
+ * newest entry is always kept, even when it alone exceeds the character cap,
+ * because the marker the model just saw must resolve.
  */
 export function mergeRaw(
   current: Record<string, RawResult> | undefined,
   drafts: Iterable<RawDraft>,
   now: number,
+  keep: Iterable<string> = [],
 ): Record<string, RawResult> {
   const next: Record<string, RawResult> = { ...(current ?? {}) }
   for (const draft of drafts) {
@@ -105,18 +108,35 @@ export function mergeRaw(
       ...(text.length < draft.text.length ? { truncated: true } : {}),
     }
   }
-  const fresh = Object.values(next)
-    .filter((entry) => now - entry.createdAt <= RAW_TTL_MS)
+  const pinned = new Set(keep)
+  const ordered = Object.values(next)
+    .filter((entry) => pinned.has(entry.id) || now - entry.createdAt <= RAW_TTL_MS)
     .sort((left, right) => right.createdAt - left.createdAt)
-  const kept: RawResult[] = []
-  let chars = 0
-  for (const entry of fresh) {
+  const kept: RawResult[] = ordered.filter((entry) => pinned.has(entry.id))
+  let chars = kept.reduce((sum, entry) => sum + entry.text.length, 0)
+  for (const entry of ordered) {
+    if (pinned.has(entry.id)) continue
     if (kept.length >= RAW_MAX_ENTRIES) break
     if (kept.length > 0 && chars + entry.text.length > RAW_MAX_CHARS) continue
     kept.push(entry)
     chars += entry.text.length
   }
   return Object.fromEntries(kept.map((entry) => [entry.id, entry]))
+}
+
+/** A raw id as it appears in a rendered marker. */
+const RAW_MARKER = /\br_[0-9a-f]{12}\b/g
+
+/**
+ * The raw ids a rendered text still promises.
+ *
+ * `erodeToolResults` writes the id into the shortened result, and that marker is
+ * replayed until the turn leaves the window. `mergeRaw` takes these ids so a
+ * trim cannot shed an original the model can still see and ask for.
+ */
+export function rawIdsIn(text: string): string[] {
+  if (!text.includes("r_")) return []
+  return [...new Set(text.match(RAW_MARKER) ?? [])]
 }
 
 /** One page of an original, with the offset the next call should use. */

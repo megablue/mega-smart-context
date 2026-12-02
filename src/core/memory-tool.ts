@@ -241,7 +241,16 @@ function patch(
   if (parsed.error !== undefined) return { text: `smart_context: ${parsed.error}`, ok: false }
   const before = record.memory
   const result = applyPatch(before, parsed.patch)
-  if (result.changed.length === 0 && result.dropped.length === 0 && result.errors.length === 0) {
+  if (result.errors.length > 0) {
+    return {
+      text:
+        "smart_context: patch rejected — nothing was written.\n" +
+        result.errors.join("\n") +
+        "\nFix the listed key(s) and send the patch again.",
+      ok: false,
+    }
+  }
+  if (result.changed.length === 0 && result.dropped.length === 0) {
     return { text: "smart_context: nothing to change", ok: false }
   }
 
