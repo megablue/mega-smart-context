@@ -92,12 +92,18 @@ export interface WeightChoice {
   readonly source: "table" | "generic"
 }
 
-/** Strip a provider prefix and normalize the id the host recorded. */
+/**
+ * Strip a provider prefix and normalize the id the host recorded. A router may
+ * add a variant after a colon (`openai/gpt-5:free`, `:nitro`, `:floor`,
+ * `:online`), which chooses the route or the billing, not the model, so it is
+ * dropped with the provider. A colon in an id no router named is left alone.
+ */
 export function modelKeyOf(model: string | undefined): string {
   const raw = (model ?? "").trim().toLowerCase()
   if (raw.length === 0) return ""
   const slash = raw.lastIndexOf("/")
-  return slash >= 0 ? raw.slice(slash + 1) : raw
+  if (slash < 0) return raw
+  return raw.slice(slash + 1).split(":", 1)[0]
 }
 
 /**

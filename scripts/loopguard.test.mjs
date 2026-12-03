@@ -18,6 +18,7 @@ import {
   MAX_LOOP_GUARD_SAMPLES,
   MAX_LOOP_GUARD_SIGNATURES,
   emptyLoopGuard,
+  exitStatusCovers,
   loopGuardEnvelope,
   loopGuardGreen,
   normalizeLoopGuard,
@@ -335,4 +336,71 @@ test("a Code Mode execute that runs a check counts as verification", () => {
   const decision = updateLoopGuard(undefined, messages)
   assert.notEqual(decision.reason, "failures")
   assert.equal(decision.state.verifications, 1)
+})
+
+/** A shell result carrying a structured exit status beside its output. */
+function shellResult(id, callId, name, output, exitCode) {
+  return {
+    id: "r" + id,
+    role: "tool",
+    content: [{ type: "tool-result", id: callId, name, result: { type: "text", value: { output, exitCode } } }],
+  }
+}
+
+test("exit-status coverage follows the stage that does the work", () => {
+  assert.equal(exitStatusCovers("npm test"), true)
+  assert.equal(exitStatusCovers("npm test && npm run lint"), true)
+  assert.equal(exitStatusCovers("cd web; npx vitest run"), true, "a setup command replaces nothing")
+  assert.equal(exitStatusCovers("grep -rn Error src | head"), true, "a reading pipe hides nothing")
+  assert.equal(exitStatusCovers("pytest | grep FAILED"), false, "the filter reports, the run does not")
+  assert.equal(exitStatusCovers("python repro.py 2>&1 | tail -n 20"), false, "the tail's status is not the run's")
+  assert.equal(exitStatusCovers("npm test || true"), false, "|| claims the run passed")
+  assert.equal(exitStatusCovers("set -o pipefail; python repro.py | tail -n 20"), true, "pipefail restores the pipe")
+  assert.equal(exitStatusCovers("bash -lc 'pytest | grep FAILED'"), false, "the launcher is judged by its script")
+  assert.equal(exitStatusCovers('echo "a|b"'), true, "a quoted pipe is an argument")
+})
+
+test("a passing test run piped through a filter is not a failure", () => {
+  const messages = [user("u1", "check the tests")]
+  for (let index = 0; index < 3; index += 1) {
+    messages.push(call("a" + index, "c" + index, "bash", { command: "pytest | grep FAILED" }))
+    messages.push(shellResult("a" + index, "c" + index, "bash", "12 passed in 0.4s", 1))
+  }
+  const decision = updateLoopGuard(undefined, messages)
+  assert.equal(decision.state.failures, 0, "grep's exit status is not the test result")
+  assert.equal(decision.redirect, undefined)
+})
+
+test("a pipeline that hid the run's failure is judged by its output", () => {
+  const messages = [user("u1", "debug the repro")]
+  for (let index = 0; index < 3; index += 1) {
+    messages.push(call("a" + index, "c" + index, "bash", { command: "python repro.py 2>&1 | tail -n 20" }))
+    messages.push(shellResult("a" + index, "c" + index, "bash", "Traceback (most recent call last):\n  File \"repro.py\", line 3\nValueError: boom", 0))
+  }
+  const decision = updateLoopGuard(undefined, messages)
+  assert.equal(decision.state.failures, 3, "a zero status does not erase the traceback")
+  assert.equal(decision.reason, "repeat")
+  assert.match(decision.redirect, /traceback/)
+})
+
+test("a quiet prefix does not hide the run's exit status", () => {
+  const messages = [user("u1", "run the suite")]
+  for (let index = 0; index < 3; index += 1) {
+    messages.push(call("a" + index, "c" + index, "bash", { command: "cd web; npx vitest run" }))
+    messages.push(shellResult("a" + index, "c" + index, "bash", "1 failed", 1))
+  }
+  const decision = updateLoopGuard(undefined, messages)
+  assert.equal(decision.state.failures, 3)
+  assert.equal(decision.reason, "repeat")
+})
+
+test("a shell launcher's failing script is still a failure", () => {
+  const messages = [user("u1", "check")]
+  for (let index = 0; index < 3; index += 1) {
+    messages.push(call("a" + index, "c" + index, "bash", { command: "bash -lc 'pytest | grep FAILED'" }))
+    messages.push(shellResult("a" + index, "c" + index, "bash", "12 passed in 0.4s", 1))
+  }
+  const decision = updateLoopGuard(undefined, messages)
+  assert.equal(decision.state.failures, 0)
+  assert.equal(decision.redirect, undefined)
 })

@@ -177,6 +177,16 @@ ok(
   pricingUnknown.source === "generic" && pricingUnknown.key === "deepseek-v4.1-flash",
   "an unknown model is labelled generic",
 )
+const pricingVariant = weightsFor("openrouter/anthropic/claude-sonnet-4-5:free")
+ok(
+  pricingVariant.source === "table" && pricingVariant.key === "claude-sonnet-4-5",
+  "a router variant is dropped with the provider",
+)
+const pricingBareVariant = weightsFor("claude-sonnet-4-5:beta")
+ok(
+  pricingBareVariant.key === "claude-sonnet-4-5:beta" && pricingBareVariant.source === "generic",
+  "a variant no router named is left alone",
+)
 const hostTokens = usageFromHostTokens({
   input: 100,
   output: 10,

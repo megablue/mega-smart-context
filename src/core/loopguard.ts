@@ -363,14 +363,137 @@ function resultText(part: ToolResultPart): string {
   return String(value)
 }
 
-function explicitFailure(part: ToolResultPart): boolean {
+/*
+ * A shell call's exit status is the last stage's, so a pipeline that ends in a
+ * filter reports the filter, not the work: `pytest | grep FAILED` exits 1 when
+ * the tests pass and nothing matches, and `python repro.py 2>&1 | tail -20`
+ * exits 0 when repro.py failed. This is TokenEconomizer's `exit_status_covers`
+ * (upstream 7993da5, tokeneconomizer/loopguard/turn.py): the status covers a
+ * single command, an `&&` chain, a pipe under `pipefail`, and any chain whose
+ * replaced commands only read, move about, set up or report. When it does not
+ * cover, the output text decides instead of the status.
+ */
+const QUIET_HEADS: ReadonlySet<string> = new Set([
+  "cat", "head", "tail", "less", "more", "wc", "sort", "uniq", "cut", "tr", "nl", "column",
+  "ls", "tree", "pwd", "stat", "file", "du", "which", "type", "whereis", "grep", "egrep",
+  "fgrep", "rg", "ag", "jq", "find", "echo", "printf", "true", ":", "cd", "pushd", "popd",
+  "export", "source", ".", "set", "sed", "git",
+])
+const GIT_READS: ReadonlySet<string> = new Set([
+  "show", "diff", "log", "status", "grep", "ls-files", "blame", "rev-parse", "branch",
+])
+const SHELL_HEADS: ReadonlySet<string> = new Set([
+  "bash", "sh", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd",
+])
+const PREFIX_WORDS: ReadonlySet<string> = new Set(["sudo", "env", "time", "nohup", "command", "builtin", "exec"])
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/u
+
+/** `bash -lc '<script>'` is judged by its script, not by the launcher. */
+function shellScript(command: string): string {
+  const match = /^(\S+)\s+(-\S+)\s+(['"])([\s\S]*)\3\s*$/u.exec(command.trim())
+  if (match === null) return command
+  const head = (match[1].split(/[\\/]/u).pop() ?? "").replace(/\.exe$/iu, "").toLowerCase()
+  if (!SHELL_HEADS.has(head)) return command
+  if (!/^-[A-Za-z]*c[A-Za-z]*$/u.test(match[2])) return command
+  return match[4]
+}
+
+/** The script's commands and the separators between them, quotes respected. */
+function splitCommand(script: string): { segments: string[]; separators: string[] } {
+  const segments: string[] = []
+  const separators: string[] = []
+  let current = ""
+  let quote: string | undefined
+  for (let index = 0; index < script.length; index += 1) {
+    const char = script[index]
+    const next = script[index + 1]
+    if (quote !== undefined) {
+      current += char
+      if (char === "\\" && quote === '"' && index + 1 < script.length) {
+        current += next
+        index += 1
+      } else if (char === quote) {
+        quote = undefined
+      }
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      current += char
+      continue
+    }
+    if (char === "\\" && index + 1 < script.length) {
+      current += char + next
+      index += 1
+      continue
+    }
+    if (char === "&" && next === "&") {
+      segments.push(current); separators.push("&&"); current = ""; index += 1; continue
+    }
+    if (char === "|" && (next === "|" || next === "&")) {
+      segments.push(current); separators.push(char + next); current = ""; index += 1; continue
+    }
+    if (char === "|" || char === ";" || char === "\n") {
+      segments.push(current); separators.push(char); current = ""; continue
+    }
+    current += char
+  }
+  segments.push(current)
+  while (separators.length > 0 && (segments[segments.length - 1] ?? "").trim().length === 0) {
+    segments.pop()
+    separators.pop()
+  }
+  return { segments, separators }
+}
+
+function commandWords(stage: string): string[] {
+  const words = stage.trim().split(/\s+/u).filter((word) => word.length > 0)
+  while (words.length > 0 && ENV_ASSIGNMENT.test(words[0])) words.shift()
+  while (words.length > 1 && PREFIX_WORDS.has((words[0] ?? "").toLowerCase())) words.shift()
+  return words
+}
+
+/** A stage whose own failure cannot hide the work: it reads, moves about or reports. */
+function quietStage(stage: string): boolean {
+  const words = commandWords(stage)
+  if (words.length === 0) return true
+  const head = (words[0].replace(/^["']|["']$/gu, "").split(/[\\/]/u).pop() ?? "")
+    .replace(/\.exe$/iu, "")
+    .toLowerCase()
+  if (!QUIET_HEADS.has(head)) return false
+  if (head === "git") return words.length > 1 && GIT_READS.has((words[1] ?? "").toLowerCase())
+  if (head === "sed") return !words.slice(1).some((word) => /^(?:-[A-Za-z]*i|--in-place)/u.test(word))
+  if (head === "find") return !words.slice(1).some((word) => ["-delete", "-exec", "-execdir", "-ok"].includes(word))
+  return true
+}
+
+/** Does `command`'s exit status say whether the work it ran failed? */
+export function exitStatusCovers(command: string): boolean {
+  const trimmed = command.trim()
+  if (trimmed.length === 0) return false
+  const script = shellScript(trimmed)
+  const { segments, separators } = splitCommand(script)
+  const pipefail = /\bpipefail\b/u.test(script)
+  for (let index = 0; index < segments.length - 1; index += 1) {
+    const separator = separators[index]
+    if (separator === "&&") continue
+    if (pipefail && (separator === "|" || separator === "|&")) continue
+    if (!quietStage(segments[index])) return false
+  }
+  return true
+}
+
+function explicitFailure(part: ToolResultPart, covers = true): boolean {
   const raw: any = part as any
-  if (raw.isError === true || raw.error !== undefined) return true
+  if (raw.error !== undefined) return true
   const result: any = raw.result
-  if (result?.type === "error") return true
   const value: any = result?.value
+  if (isPlainObject(value) && value.error !== undefined) return true
+  if (!covers) return false
+  if (raw.isError === true) return true
+  if (result?.type === "error") return true
   if (!isPlainObject(value)) return false
-  if (value.isError === true || value.error !== undefined || value.success === false) return true
+  if (value.isError === true || value.success === false) return true
   const exit = value.exitCode ?? value.exit_code
   if (typeof exit === "number" && exit !== 0) return true
   if (typeof value.code === "number" && value.code !== 0) return true
@@ -393,10 +516,12 @@ function signatureOf(text: string): string {
   return normalized.length === 0 ? "tool failed" : normalized
 }
 
-function failureOf(name: string, part: ToolResultPart): { failed: boolean; signature?: string } {
+function failureOf(name: string, input: unknown, part: ToolResultPart): { failed: boolean; signature?: string } {
   const canonical = canonicalTool(name)
   const text = resultText(part)
-  if (explicitFailure(part)) return { failed: true, signature: signatureOf(text) }
+  const command = SHELL_TOOLS.has(canonical) ? stringArg(input, ["command", "cmd", "script"]) : undefined
+  const covers = command === undefined ? true : exitStatusCovers(command)
+  if (explicitFailure(part, covers)) return { failed: true, signature: signatureOf(text) }
   if (READ_TOOLS.has(canonical) || text.length === 0) return { failed: false }
   if (ERROR_SIGNAL.test(text)) return { failed: true, signature: signatureOf(text) }
   return { failed: false }
@@ -537,7 +662,7 @@ function foldCall(state: LoopGuardState, call: CompletedCall, index: number): vo
   if (READ_TOOLS.has(canonical)) state.reads += 1
 
   const verifies = isVerification(canonical, call.input)
-  const failure = failureOf(canonical, call.result)
+  const failure = failureOf(canonical, call.input, call.result)
   if (verifies) {
     state.verifications += 1
     state.lastVerifyCall = index

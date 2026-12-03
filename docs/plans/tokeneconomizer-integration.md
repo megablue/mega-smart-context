@@ -61,6 +61,36 @@ git -C C:\Users\mega\projects\TokenEconomizer ls-tree -r origin/main -- tokeneco
 Re-read the diff before porting anything. The mechanisms are tuned; do not re-tune their
 constants without a measured reason.
 
+### Delta reviewed 2026-12-03 (upstream `7993da5`)
+
+Upstream moved from `1bfeccd` to `7993da5` (2026-11-30): 103 commits, 69 files, +10255/-122
+lines, of which about 7,300 are three GitHub "scout" workflow lock files. No feature was added
+in the areas this port covers; `plugin/config.py`, `plugin/opencode/tokeneconomizer.ts`,
+`loopguard/rules.py` and `loopguard/state.py` are untouched.
+
+Ported in this review:
+
+- **Exit-status coverage in the loop guard.** `exitStatusCovers` follows
+  `exit_status_covers` (`loopguard/turn.py`): a pipeline reports its last stage, so a
+  structured exit code is trusted only when the last stage is the work. `pytest | grep FAILED`
+  is no longer a failure on a passing run, and a traceback behind `tail` still is.
+- **Router variant ids in pricing.** `modelKeyOf` drops a `:free`/`:nitro` suffix with the
+  provider, as `resolve_model` does, so an OpenRouter id matches its price-table row.
+
+Checked, deliberately not ported:
+
+- The ordered form dedupe in `envfacts.py` fixes a Python set's hash order. Our `form_repair`
+  needs the same form on both sides and `renderFacts` sorts by id, so no set decides what is
+  named.
+- `exec` and `pixi` were added to Python's `_RUN_WORDS`, which only gates whether a build form
+  repairs a bare tool. `commandForm` keeps different runners distinct on purpose; there is no
+  equivalent gate to widen.
+- The `PYTHONPATH`, temp-file, symlink and fold re-read hardening protects a subprocess
+  launcher and a Python import path this plugin does not have; the per-session mutate lock
+  covers the concurrent resume.
+- Copilot missing-log retry, Codex-on-Windows launchers, Pi provider docs and the Claude
+  subagent trace merge are host-specific; the paid judge remains skipped.
+
 ## 2. Verdict
 
 TokenEconomizer is a post-session, cross-session optimizer: it folds finished sessions into
