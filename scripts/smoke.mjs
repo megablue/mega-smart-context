@@ -61,7 +61,7 @@ import { messageChars, messagesChars } from "../src/core/measure.ts"
 import { APPEND_NOTE, NOTICE_HEADING, POLICY, renderMemory, renderStats, renderTailState } from "../src/core/prompts.ts"
 import { applyPatch, emptyMemory, normalizeMemory } from "../src/core/schema.ts"
 import { MAX_DIRECTIVES, captureDirectives, directivesIn } from "../src/core/directives.ts"
-import { RAW_TTL_MS, mergeRaw, rawId, rawPage } from "../src/core/raw.ts"
+import { RAW_MAX_CHARS, RAW_MAX_ENTRIES, RAW_TTL_MS, mergeRaw, rawId, rawPage } from "../src/core/raw.ts"
 import {
   PANEL_ACTION,
   PANEL_MEASURED_STALE_MS,
@@ -548,6 +548,60 @@ const pfAgain = await buildPayload(pfEvent, {
 assert.deepEqual(pfAgain.system, pfPlan.system, "the project block is byte-identical on the second pass")
 passed += 1
 
+// A fact learned after the snapshot waits for the next session: the snapshot is
+// the session's own render, and a mid-session project write must not rewrite it.
+const pfLaterProject = new ProjectStore()
+const pfLaterKey = projectKeyFor({ directory: root })
+const pfLaterDraft = { family: "absent_tool", params: { tool: "later-tool" }, high: true }
+const pfLaterId = factId("absent_tool", { tool: "later-tool" })
+const pfLaterSession = new SessionStore()
+await pfLaterProject.mutate(pfLaterKey, (record) => {
+  for (let index = 0; index < 4; index += 1) {
+    applyEvidence(
+      record,
+      pfDraft,
+      { kind: "confirm", session: "pf-mid-a-" + index, step: index + 1, exercised: true, fired: true, files: [] },
+      { now: 3_000 + index },
+    )
+  }
+})
+const pfMidEvent = {
+  sessionID: "pf-mid",
+  system: [{ type: "text", text: "base" }],
+  messages: pfMessages,
+  model: {},
+}
+const pfMidDeps = { store: pfLaterSession, config: pfConfig, project: { store: pfLaterProject, key: pfLaterKey } }
+const pfMidPlan = await buildPayload(pfMidEvent, pfMidDeps)
+const pfMidBlock = pfMidPlan.system.find((part) => part.text.includes("# Learned project facts"))
+await pfLaterProject.mutate(pfLaterKey, (record) => {
+  for (let index = 0; index < 4; index += 1) {
+    applyEvidence(
+      record,
+      pfLaterDraft,
+      { kind: "confirm", session: "pf-mid-b-" + index, step: index + 1, exercised: true, fired: true, files: [] },
+      { now: 4_000 + index },
+    )
+  }
+})
+const pfMidAgain = await buildPayload(pfMidEvent, pfMidDeps)
+const pfMidAgainBlock = pfMidAgain.system.find((part) => part.text.includes("# Learned project facts"))
+ok(
+  pfMidBlock !== undefined &&
+    pfMidAgainBlock !== undefined &&
+    pfMidAgainBlock.text === pfMidBlock.text &&
+    !pfMidAgainBlock.text.includes(pfLaterId),
+  "a fact learned mid-session waits for the next session",
+)
+const pfNextPlan = await buildPayload(
+  { ...pfMidEvent, sessionID: "pf-mid-next" },
+  { store: new SessionStore(), config: pfConfig, project: { store: pfLaterProject, key: pfLaterKey } },
+)
+ok(
+  pfNextPlan.system.some((part) => part.text.includes(pfLaterId)),
+  "the next session sees the fact learned mid-session",
+)
+
 const pfNoDep = await buildPayload(
   { sessionID: "pf-no-dep", system: [{ type: "text", text: "base" }], messages: pfMessages, model: {} },
   { store: new SessionStore(), config: pfConfig },
@@ -658,6 +712,23 @@ ok(rawSecond.text.length === 500 && rawSecond.offset === 500, "the next raw page
 ok(
   Object.keys(mergeRaw(storedRaw, [], 1_000 + RAW_TTL_MS + 1)).length === 0,
   "expired raw entries are dropped",
+)
+
+const manyDrafts = Array.from({ length: RAW_MAX_ENTRIES + 6 }, (_, index) => {
+  const text = "small-" + index
+  return { id: rawId("shell", text), tool: "shell", chars: text.length, text }
+})
+ok(
+  Object.keys(mergeRaw(undefined, manyDrafts, 5_000)).length === RAW_MAX_ENTRIES,
+  "the raw store keeps at most 64 entries",
+)
+const bigDrafts = Array.from({ length: 3 }, (_, index) => {
+  const text = String(index).repeat(500_000)
+  return { id: rawId("shell", text), tool: "shell", chars: text.length, text }
+})
+ok(
+  Object.keys(mergeRaw(undefined, bigDrafts, 5_000)).length === 2,
+  "the raw store sheds entries past its character cap",
 )
 
 const rawSessionStore = new SessionStore()
