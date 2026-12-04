@@ -40,12 +40,21 @@ export const TOOL_OUTPUT = {
   required: ["output", "exitCode", "wallTimeSeconds", "state"],
 }
 
+export interface RunOutcome {
+  command?: string
+  output: string
+  exitCode: number | null
+  state: string
+  wallTimeSeconds?: number
+}
+
 export interface RunToolDeps {
   readonly shell: PersistentShell
   readonly jobs: JobRegistry
   readonly timings: TimingStore
   readonly directoryOf: (sessionID: string) => Promise<string>
   readonly warn: (line: string) => void
+  readonly onObservation?: (sessionID: string, outcome: RunOutcome) => void | Promise<void>
 }
 
 interface RunOutput {
@@ -133,7 +142,16 @@ function stopped(message: string, output: string, wallTimeSeconds: number): any 
   }
 }
 
+async function observe(deps: RunToolDeps, sessionID: string, outcome: RunOutcome): Promise<void> {
+  try {
+    await deps.onObservation?.(sessionID, outcome)
+  } catch (error) {
+    deps.warn("run observation could not be recorded: " + messageOf(error))
+  }
+}
+
 export function createRunTool(deps: RunToolDeps): any {
+  const commands = new Map<string, string>()
   return {
     name: TOOL_NAME,
     description: TOOL_DESCRIPTION,
@@ -144,21 +162,46 @@ export function createRunTool(deps: RunToolDeps): any {
       const sessionID = String(context?.sessionID ?? "")
       const value = input ?? {}
 
+      const report = async (command: string | undefined, output: RunOutput): Promise<void> => {
+        if (output.state === "running") return
+        await observe(deps, sessionID, {
+          command,
+          output: output.output,
+          exitCode: output.exitCode,
+          state: output.state,
+          wallTimeSeconds: output.wallTimeSeconds,
+        })
+      }
+
+      const fail = async (message: string, command?: string): Promise<any> => {
+        const result = failed(message)
+        if (command !== undefined && command.length > 0) await report(command, result.output)
+        return result
+      }
+
       const jobID = typeof value.job === "string" && value.job.length > 0 ? value.job : undefined
       if (jobID !== undefined) {
         if (value.stop === true) {
           const stopped = deps.jobs.stop(jobID, sessionID)
-          if (stopped === undefined) return failed("unknown job " + jobID)
-          return done(toOutput(stopped))
+          if (stopped === undefined) return fail("unknown job " + jobID)
+          const output = toOutput(stopped)
+          await report(commands.get(jobID), output)
+          commands.delete(jobID)
+          return done(output)
         }
         const status = deps.jobs.status(jobID, sessionID)
-        if (status === undefined) return failed("unknown job " + jobID)
+        if (status === undefined) return fail("unknown job " + jobID)
         if (status.state === "running") deps.jobs.expect(jobID)
-        return done(toOutput(status))
+        const output = toOutput(status)
+        if (output.state !== "running") {
+          await report(commands.get(jobID), output)
+          commands.delete(jobID)
+        }
+        return done(output)
       }
 
       if (typeof value.command !== "string" || value.command.trim().length === 0) {
-        return failed("command is required")
+        return fail("command is required")
       }
 
       let directory: string
@@ -167,7 +210,7 @@ export function createRunTool(deps: RunToolDeps): any {
           ? value.workdir
           : await deps.directoryOf(sessionID)
       } catch (error) {
-        return failed("could not resolve the session directory: " + messageOf(error))
+        return fail("could not resolve the session directory: " + messageOf(error), value.command)
       }
 
       const manifest = await readManifest(directory)
@@ -180,26 +223,31 @@ export function createRunTool(deps: RunToolDeps): any {
       if (classified.kind === "quick" && !promoted) {
         try {
           const result = await deps.shell.run(command, directory, QUICK_TIMEOUT_MS)
-          return done({
+          const output: RunOutput = {
             output: result.output,
             exitCode: result.exitCode,
             wallTimeSeconds: result.wallTimeSeconds,
             state: result.exitCode === 0 ? "completed" : "failed",
-          })
+          }
+          await report(command, output)
+          return done(output)
         } catch (error) {
           if (error instanceof ShellTimeoutError) {
-            return stopped(
+            const output = stopped(
               error.message + ". Pass a timeout above " + QUICK_TIMEOUT_MS +
                 " ms to run it as a job, or add the command to .opencode/run.json.",
               error.output,
               error.wallTimeSeconds,
             )
+            await report(command, output.output)
+            return output
           }
-          return failed(messageOf(error))
+          return fail(messageOf(error), command)
         }
       }
 
       const job = deps.jobs.start(sessionID, command, directory, classified.kind === "service" ? "service" : "job")
+      commands.set(job.id, command)
 
       if (classified.kind === "service") {
         const result = await deps.jobs.waitForService(job, {
@@ -208,7 +256,12 @@ export function createRunTool(deps: RunToolDeps): any {
           readyTimeoutMs: classified.rule?.readyTimeoutMs ?? 15_000,
         })
         const output = toOutput(result)
-        if (output.state === "running") deps.jobs.expect(job.id)
+        if (output.state === "running") {
+          deps.jobs.expect(job.id)
+        } else {
+          await report(command, output)
+          commands.delete(job.id)
+        }
         return done(output)
       }
 
@@ -224,7 +277,12 @@ export function createRunTool(deps: RunToolDeps): any {
       } else if (result.state === "running") {
         deps.jobs.expect(job.id)
       }
-      return done(toOutput(result))
+      const output = toOutput(result)
+      if (output.state !== "running") {
+        await report(command, output)
+        commands.delete(job.id)
+      }
+      return done(output)
     },
   }
 }

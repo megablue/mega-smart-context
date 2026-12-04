@@ -66,11 +66,13 @@ export type FactFamily =
   | "arg_repair"
   | "env_value"
   | "empty_probe"
+  | "tool_error"
 
 export const FACT_FAMILIES: ReadonlyArray<FactFamily> = [
   "form_repair",
   "absent_tool",
   "boundary",
+  "tool_error",
   "arg_repair",
   "env_value",
   "empty_probe",
@@ -84,6 +86,7 @@ export const HIGH_STAKES: Readonly<Record<FactFamily, boolean>> = {
   arg_repair: false,
   env_value: false,
   empty_probe: false,
+  tool_error: false,
 }
 
 const FAMILY_SET = new Set<string>(FACT_FAMILIES)
@@ -271,6 +274,15 @@ export function factId(family: FactFamily, params: Record<string, string> = {}):
       return "env_value:" + slug(p("variable"), 32)
     case "empty_probe":
       return "empty_probe:" + slug(p("probe"), 40)
+    case "tool_error":
+      return (
+        "tool_error:" +
+        slug(p("tool"), 18) +
+        "-" +
+        slug(p("signature"), 18) +
+        "-" +
+        shortHash(p("tool") + "\u0000" + p("signature"), 6)
+      )
     case "arg_repair":
       return (
         "arg_repair:" +
@@ -330,6 +342,12 @@ export function claimFor(family: FactFamily, params: Record<string, string> = {}
       const probe = p("probe")
       if (probe.length === 0) return ""
       return `\`${probe}\` returns nothing here.`
+    }
+    case "tool_error": {
+      const tool = p("tool")
+      const signature = p("signature")
+      if (tool.length === 0 || signature.length === 0) return ""
+      return `\`${tool}\` fails here with ${signature}.`
     }
   }
 }

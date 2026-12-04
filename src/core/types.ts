@@ -626,6 +626,34 @@ export interface ToolUsageCursor {
   at: number
 }
 
+/** One observed outcome. There is deliberately no `output` field. */
+export interface ToolObservation {
+  sessionID: string
+  turnID?: string
+  callID?: string
+  tool: string
+  /** Redacted, whitespace-normalized command for a shell tool. */
+  command?: string
+  exitCode?: number
+  /** Canonical error signature, never the raw message. */
+  signature?: string
+  /** The executable the failure said was missing, when it named one. */
+  missingTool?: string
+  ok: boolean
+  /** A successful discovery probe returned no text. */
+  empty?: boolean
+  /** A redacted hostname, for a boundary observation. */
+  host?: string
+  /** An environment variable name the failure named, never its value. */
+  envVar?: string
+  /** Files an edit tool touched, for drift-aware promotion. */
+  files?: string[]
+  order: number
+}
+
+/** How many tool observations a session record may hold. */
+export const MAX_OBSERVATIONS = 128
+
 export interface SessionRecord {
   version: 1
   memory: Memory
@@ -671,6 +699,14 @@ export interface SessionRecord {
   factsFolded?: string
   /** The newest completed turn folded into project tool usage. */
   toolsFolded?: ToolUsageCursor
+  /**
+   * The newest observed outcomes waiting for the next project-facts fold.
+   *
+   * The run tool writes here between passes because a `tools.run` call nested
+   * in `execute` never appears as a top-level tool-call part. Bounded by
+   * `MAX_OBSERVATIONS`; cleared after a successful fold.
+   */
+  observations?: ToolObservation[]
   /** Tool names offered at the last pass, sorted and bounded; status/usage only. */
   offeredTools?: string[]
   /** A compaction the next pass must perform, or a `due` note waiting for that pass. */

@@ -28,6 +28,7 @@
   "projectFactsMaxFacts": 4,
   "projectFactsMaxTokens": 150,
   "projectFactsPropose": false,
+  "projectFactsTools": ["smart_context", "gortex"],
   "maxResultChars": 4000,
   "manualCommand": true,
   "updateCheck": true,

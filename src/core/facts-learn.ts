@@ -22,7 +22,14 @@ import {
   type FactStore,
 } from "./facts.ts"
 import { PROJECT_SEEN_MAX, type ProjectRecord } from "./project.ts"
-import { isPlainObject, type ContentPart, type Message } from "./types.ts"
+import type { RunOutcome } from "./run/tool.ts"
+import {
+  MAX_OBSERVATIONS,
+  isPlainObject,
+  type ContentPart,
+  type Message,
+  type ToolObservation,
+} from "./types.ts"
 
 /** Shell-shaped tools whose results carry a command and an exit status. */
 export const SHELL_TOOLS: ReadonlySet<string> = new Set([
@@ -52,34 +59,11 @@ const EDIT_TOOLS: ReadonlySet<string> = new Set([
 const PARSE_LIMIT = 12_000
 const MAX_OBSERVATION_COMMAND = 200
 
-/** One observed outcome. There is deliberately no `output` field. */
-export interface ToolObservation {
-  sessionID: string
-  turnID?: string
-  callID?: string
-  tool: string
-  /** Redacted, whitespace-normalized command for a shell tool. */
-  command?: string
-  exitCode?: number
-  /** Canonical error signature, never the raw message. */
-  signature?: string
-  /** The executable the failure said was missing, when it named one. */
-  missingTool?: string
-  ok: boolean
-  /** A successful discovery probe returned no text. */
-  empty?: boolean
-  /** A redacted hostname, for a boundary observation. */
-  host?: string
-  /** An environment variable name the failure named, never its value. */
-  envVar?: string
-  /** Files an edit tool touched, for drift-aware promotion. */
-  files?: string[]
-  order: number
-}
-
 export interface ExtractOptions {
   sessionID: string
   turnID?: string
+  /** Host tools whose top-level calls the project-facts learner may observe. */
+  customTools?: ReadonlyArray<string>
 }
 
 export interface FoldOptions {
@@ -241,6 +225,29 @@ export function envVarOf(text: string): string | undefined {
  */
 export function signatureOf(text: string, exitCode?: number): string {
   const lower = String(text ?? "").toLowerCase()
+  // Host tools report failures in prose. Match these before the shell
+  // signatures so a custom tool's "rejected" or "timeout" is not mistaken
+  // for a nonzero exit or a network failure.
+  if (lower.includes("not indexed") || lower.includes("view building")) return "not indexed"
+  if (
+    lower.includes("unknown tool") ||
+    lower.includes("unknown symbol") ||
+    lower.includes("no such symbol") ||
+    lower.includes("symbol not found")
+  ) {
+    return "unknown symbol"
+  }
+  if (
+    lower.includes("over-cap") ||
+    lower.includes("over cap") ||
+    lower.includes("cap exceeded") ||
+    lower.includes("rejected") ||
+    lower.includes("expected object") ||
+    lower.includes("invalid patch")
+  ) {
+    return "rejected"
+  }
+  if (lower.includes("timed out") || lower.includes("timeout")) return "timeout"
   if (
     lower.includes("command not found") ||
     lower.includes("is not recognized as an internal or external command") ||
@@ -267,7 +274,7 @@ export function signatureOf(text: string, exitCode?: number): string {
   if (lower.includes("enotfound") || lower.includes("getaddrinfo") || lower.includes("name or service not known")) {
     return "dns failure"
   }
-  if (lower.includes("etimedout") || lower.includes("timed out") || lower.includes("timeout")) {
+  if (lower.includes("etimedout")) {
     return "network timeout"
   }
   if (
@@ -387,6 +394,12 @@ function okOf(value: unknown, exitCode: number | undefined, text: string): boole
   if (/\b(command not found|is not recognized as an internal or external command|permission denied|econnrefused|enotfound|modulenotfounderror)\b/iu.test(text)) {
     return false
   }
+  // Custom host tools report failure as prose. These are the same phrases
+  // `signatureOf` canonicalizes; without them a rejected tool call would look
+  // successful because it carries no exit code.
+  if (/\b(expected object|invalid patch|over-cap|over cap|cap exceeded|rejected|unknown tool|unknown symbol|no such symbol|symbol not found|not indexed|view building|timed out|timeout)\b/iu.test(text)) {
+    return false
+  }
   return true
 }
 
@@ -456,8 +469,14 @@ export function extractObservations(
     // A job that is still running has not produced an outcome; folding it would
     // invent one. The completion note arrives on a later pass with a finished state.
     if (stateOf(value) === "running") continue
-    const text = textOfValue(value).slice(0, PARSE_LIMIT)
     const shell = SHELL_TOOLS.has(call.name)
+    const edit = EDIT_TOOLS.has(call.name)
+    const custom =
+      !shell &&
+      !edit &&
+      (options.customTools ?? []).some((name) => name.trim().toLowerCase() === call.name)
+    if (!shell && !edit && !custom) continue
+    const text = textOfValue(value).slice(0, PARSE_LIMIT)
     const command = shell ? commandOf(call.input) : undefined
     const exitCode = exitCodeOf(value, text)
     const ok = okOf(value, exitCode, text)
@@ -488,6 +507,73 @@ export function extractObservations(
     })
   }
   return observations
+}
+
+/** One run-tool outcome, in the shell shape the fact families already read. */
+export function observationFromRun(outcome: RunOutcome, sessionID: string): ToolObservation | undefined {
+  const normalized = outcome.command === undefined ? undefined : normalizeCommand(outcome.command)
+  if (normalized === undefined || normalized.length === 0) return undefined
+  const exitCode = typeof outcome.exitCode === "number" && Number.isFinite(outcome.exitCode)
+    ? Math.trunc(outcome.exitCode)
+    : undefined
+  const ok = okOf(outcome, exitCode, outcome.output)
+  const signature = ok ? undefined : signatureOf(outcome.output, exitCode)
+  const missingTool = !ok && signature === "command not found" ? missingToolOf(outcome.output, normalized) : undefined
+  const host = hostOf(outcome.output + " " + normalized)
+  const envVar = ok ? undefined : envVarOf(outcome.output)
+  return {
+    sessionID,
+    tool: "run",
+    command: redactText(normalized, MAX_OBSERVATION_COMMAND),
+    exitCode,
+    signature,
+    missingTool,
+    ok,
+    empty: ok ? outcome.output.trim().length === 0 : undefined,
+    host,
+    envVar,
+    order: nextRunOrder(),
+  }
+}
+
+let runOrder = 0
+function nextRunOrder(): number {
+  runOrder = Math.max(runOrder + 1, Date.now())
+  return runOrder
+}
+
+/**
+ * Merge observed outcomes, newest wins for a duplicate, and keep the newest
+ * `MAX_OBSERVATIONS`.
+ */
+export function mergeObservations(
+  current: ReadonlyArray<ToolObservation> | undefined,
+  incoming: ReadonlyArray<ToolObservation>,
+): ToolObservation[] {
+  const out: ToolObservation[] = []
+  const index = new Map<string, number>()
+  for (const observation of [...(current ?? []), ...incoming]) {
+    const key = observationKey(observation)
+    const at = index.get(key)
+    if (at === undefined) {
+      index.set(key, out.length)
+      out.push(observation)
+    } else {
+      out[at] = observation
+    }
+  }
+  return out.slice(-MAX_OBSERVATIONS)
+}
+
+function observationKey(observation: ToolObservation): string {
+  if (observation.callID !== undefined && observation.callID.length > 0) return "call:" + observation.callID
+  return [
+    observation.tool,
+    observation.command ?? "",
+    observation.exitCode ?? "",
+    observation.signature ?? "",
+    observation.turnID ?? "",
+  ].join("|")
 }
 
 // ---------------------------------------------------------------------------
@@ -597,6 +683,21 @@ function evidenceFor(
     return undefined
   }
 
+  if (fact.family === "tool_error") {
+    const tool = fact.params.tool
+    const signature = fact.params.signature
+    if (tool === undefined || signature === undefined) return undefined
+    const relevant = observations.filter((observation) => observation.tool === tool)
+    if (relevant.length === 0) return undefined
+    if (relevant.some((observation) => observation.ok)) {
+      return { kind: "contradict", session, step: 0, exercised: true, fired: false, files }
+    }
+    if (relevant.some((observation) => !observation.ok && observation.signature === signature)) {
+      return { kind: "confirm", session, step: 0, exercised: true, fired: true, files }
+    }
+    return undefined
+  }
+
   return undefined
 }
 
@@ -682,6 +783,16 @@ export function foldObservations(
     )
   }
 
+  for (const observation of ordered) {
+    if (observation.ok || observation.command !== undefined) continue
+    if (SHELL_TOOLS.has(observation.tool) || EDIT_TOOLS.has(observation.tool)) continue
+    const signature = observation.signature
+    if (signature === undefined) continue
+    apply(
+      { family: "tool_error", params: { tool: observation.tool, signature } },
+      { kind: "confirm", session, step, exercised: true, fired: true, files },
+    )
+  }
   for (const observation of ordered) {
     if (observation.command === undefined) continue
     if (!observation.ok && observation.signature === "command not found") continue

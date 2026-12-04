@@ -20,7 +20,7 @@
 
 import type { ResolvedConfig } from "./config.ts"
 import { markInjected, renderFacts } from "./facts.ts"
-import { extractObservations, foldObservations } from "./facts-learn.ts"
+import { extractObservations, foldObservations, mergeObservations } from "./facts-learn.ts"
 import type { ProjectKey, ProjectStore } from "./project.ts"
 import type { Message, SessionRecord } from "./types.ts"
 import { turnSpans } from "./view.ts"
@@ -105,7 +105,14 @@ export async function foldProjectFacts(
   if (span === undefined || record.factsFolded === span.id) return
 
   const slice = messages.slice(span.startIdx, span.endIdx + 1)
-  const observations = extractObservations(slice, { sessionID, turnID: span.id })
+  const observations = mergeObservations(
+    record.observations ?? [],
+    extractObservations(slice, {
+      sessionID,
+      turnID: span.id,
+      customTools: config.projectFactsTools,
+    }),
+  )
   const now = deps.now ?? (() => Date.now())
   try {
     await deps.store.mutate(deps.key, (project) =>
@@ -120,6 +127,7 @@ export async function foldProjectFacts(
     deps.warn?.("project facts could not be folded: " + messageOf(error))
     return
   }
+  record.observations = undefined
   record.factsFolded = span.id
 }
 

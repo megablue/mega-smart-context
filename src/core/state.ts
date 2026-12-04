@@ -20,6 +20,7 @@ import { MAX_DIRECTIVES_DISMISSED } from "./directives.ts"
 import { normalizeUpdate } from "./append.ts"
 import { normalizeRaw } from "./raw.ts"
 import { normalizeLoopGuard } from "./loopguard.ts"
+import { MAX_OBSERVATIONS } from "./types.ts"
 import type {
   ArchivedTurn,
   CompactMark,
@@ -32,6 +33,7 @@ import type {
   ProfilePin,
   ProjectFactsSnapshot,
   RetiredNotice,
+  ToolObservation,
   ToolUsageCursor,
   SessionRecord,
   StoragePort,
@@ -205,6 +207,40 @@ function normalizeToolsFolded(value: unknown): ToolUsageCursor | undefined {
   if (typeof value.at !== "number" || !Number.isFinite(value.at)) return undefined
   return { turn: value.turn.slice(0, MAX_TOOL_USAGE_TURN), at: value.at }
 }
+
+function normalizeObservations(value: unknown): ToolObservation[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: ToolObservation[] = []
+  for (const raw of value) {
+    if (!isPlainObject(raw)) continue
+    if (typeof raw.sessionID !== "string" || raw.sessionID.length === 0) continue
+    if (typeof raw.tool !== "string" || raw.tool.length === 0) continue
+    if (typeof raw.ok !== "boolean") continue
+    if (typeof raw.order !== "number" || !Number.isFinite(raw.order)) continue
+    const observation: ToolObservation = {
+      sessionID: raw.sessionID,
+      tool: raw.tool,
+      ok: raw.ok,
+      order: raw.order,
+    }
+    if (typeof raw.turnID === "string" && raw.turnID.length > 0) observation.turnID = raw.turnID
+    if (typeof raw.callID === "string" && raw.callID.length > 0) observation.callID = raw.callID
+    if (typeof raw.command === "string") observation.command = raw.command
+    if (typeof raw.exitCode === "number" && Number.isFinite(raw.exitCode)) observation.exitCode = Math.trunc(raw.exitCode)
+    if (typeof raw.signature === "string") observation.signature = raw.signature
+    if (typeof raw.missingTool === "string") observation.missingTool = raw.missingTool
+    if (typeof raw.empty === "boolean") observation.empty = raw.empty
+    if (typeof raw.host === "string") observation.host = raw.host
+    if (typeof raw.envVar === "string") observation.envVar = raw.envVar
+    if (Array.isArray(raw.files)) {
+      const files = raw.files.filter((file): file is string => typeof file === "string")
+      if (files.length > 0) observation.files = files
+    }
+    out.push(observation)
+  }
+  return out.slice(-MAX_OBSERVATIONS)
+}
+
 
 function normalizeOfferedTools(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined
@@ -614,6 +650,8 @@ export function normalizeRecord(value: unknown, now: number): SessionRecord {
   }
   const toolsFolded = normalizeToolsFolded(value.toolsFolded)
   if (toolsFolded !== undefined) record.toolsFolded = toolsFolded
+  const observations = normalizeObservations(value.observations)
+  if (observations !== undefined) record.observations = observations
   const offeredTools = normalizeOfferedTools(value.offeredTools)
   if (offeredTools !== undefined) record.offeredTools = offeredTools
   const compact = normalizeCompact(value.compact)

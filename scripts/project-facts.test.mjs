@@ -31,6 +31,8 @@ import {
   retireFact,
   unforgetFact,
 } from "../src/core/facts.ts"
+import { parseLayer } from "../src/core/config.ts"
+import { normalizeRecord } from "../src/core/state.ts"
 import {
   PROJECT_RECORD_VERSION,
   ProjectStore,
@@ -44,6 +46,8 @@ import {
   commandForm,
   extractObservations,
   foldObservations,
+  mergeObservations,
+  observationFromRun,
   redactText,
   signatureOf,
   toolOf,
@@ -114,6 +118,26 @@ function runMessages(id, command, output) {
           id,
           name: "run",
           result: { type: "json", value: output },
+        },
+      ],
+    },
+  ]
+}
+
+function customMessages(id, name, value) {
+  return [
+    {
+      role: "assistant",
+      content: [{ type: "tool-call", id, name, input: {} }],
+    },
+    {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          id,
+          name,
+          result: { type: "text", value },
         },
       ],
     },
@@ -722,5 +746,135 @@ await test("lifecycle normalization accepts a stored fact and rejects a malforme
   assert.equal(signatureOf("bash: foo: not found"), "command not found")
 })
 
+await test("observationFromRun maps a failed run to a shell observation", () => {
+  const observation = observationFromRun(
+    {
+      command: "deploy --token sk-abcdef1234567890",
+      output: "command not found: deploy",
+      exitCode: 127,
+      state: "failed",
+      wallTimeSeconds: 0.1,
+    },
+    "run",
+  )
+  assert.ok(observation)
+  assert.equal(observation.tool, "run")
+  assert.equal(observation.command.includes("deploy"), true)
+  assert.equal(observation.command.includes("sk-abcdef"), false)
+  assert.equal(observation.exitCode, 127)
+  assert.equal(observation.signature, "command not found")
+  assert.equal(observation.ok, false)
+})
+
+await test("three run failures promote an absent_tool fact", () => {
+  const record = empty()
+  const base = observationFromRun(
+    { command: "deploy", output: "command not found: deploy", exitCode: 127, state: "failed", wallTimeSeconds: 0 },
+    "run",
+  )
+  assert.ok(base)
+  for (const [index, session] of ["one", "two", "three"].entries()) {
+    foldObservations(
+      record,
+      [{ ...base, sessionID: session, turnID: "run-" + index, order: index + 1 }],
+      { sessionID: session, turnID: "run-" + index, now: NOW + index },
+    )
+  }
+  assert.ok(record.facts[factId("absent_tool", { tool: "deploy" })])
+})
+
+await test("a failed smart_context call becomes a tool_error fact and a success contradicts it", () => {
+  const record = empty()
+  for (const [index, session] of ["one", "two", "three"].entries()) {
+    const observations = extractObservations(
+      customMessages("custom-" + index, "smart_context", "patch: Expected object"),
+      { sessionID: session, customTools: ["smart_context"] },
+    )
+    assert.equal(observations.length, 1)
+    assert.equal(observations[0].tool, "smart_context")
+    assert.equal(observations[0].command, undefined)
+    assert.equal(observations[0].ok, false)
+    assert.equal(observations[0].signature, "rejected")
+    foldObservations(record, observations, { sessionID: session, turnID: "custom-" + index, now: NOW + index })
+  }
+  const id = factId("tool_error", { tool: "smart_context", signature: "rejected" })
+  assert.ok(record.facts[id])
+  assert.equal(record.facts[id].lifecycle.confirms.length, 3)
+  const success = extractObservations(
+    customMessages("custom-ok", "smart_context", "patch applied"),
+    { sessionID: "four", customTools: ["smart_context"] },
+  )
+  assert.equal(success[0].ok, true)
+  foldObservations(record, success, { sessionID: "four", turnID: "custom-ok", now: NOW + 4 })
+  assert.ok(record.retired[id] !== undefined || record.facts[id].lifecycle.contradictions.length === 1)
+})
+
+await test("mergeObservations dedupes by callID and caps at 128", () => {
+  const first = {
+    sessionID: "s",
+    callID: "a",
+    tool: "run",
+    command: "npm test",
+    exitCode: 1,
+    signature: "non-zero exit",
+    ok: false,
+    order: 1,
+  }
+  const second = { ...first, ok: true, exitCode: 0, signature: undefined, order: 2 }
+  const merged = mergeObservations([first], [second])
+  assert.equal(merged.length, 1)
+  assert.equal(merged[0].ok, true)
+  const many = Array.from({ length: 130 }, (_, index) => ({
+    sessionID: "s",
+    callID: "c" + index,
+    tool: "run",
+    command: "echo " + index,
+    ok: true,
+    order: index,
+  }))
+  const capped = mergeObservations([], many)
+  assert.equal(capped.length, 128)
+  assert.equal(capped[0].callID, "c2")
+  assert.equal(capped[127].callID, "c129")
+})
+
+await test("normalizeRecord keeps valid observations and drops malformed ones", () => {
+  const valid = {
+    sessionID: "s",
+    tool: "run",
+    command: "npm test",
+    exitCode: 1,
+    signature: "non-zero exit",
+    ok: false,
+    order: 1,
+  }
+  const record = normalizeRecord(
+    {
+      version: 1,
+      observations: [
+        valid,
+        null,
+        { tool: "run", ok: true, order: 2 },
+        { sessionID: "s", tool: "run", ok: true, order: "two" },
+        "not an observation",
+      ],
+    },
+    NOW,
+  )
+  assert.equal(record.observations.length, 1)
+  assert.equal(record.observations[0].command, "npm test")
+  assert.equal(normalizeRecord({ observations: "nope" }, NOW).observations, undefined)
+})
+
+await test("parseLayer accepts projectFactsTools, trims, dedupes and rejects a non-array", () => {
+  const parsed = parseLayer({ projectFactsTools: [" smart_context ", "gortex", "smart_context"] }, "test")
+  assert.deepEqual(parsed.projectFactsTools, ["smart_context", "gortex"])
+  assert.throws(() => parseLayer({ projectFactsTools: "smart_context" }, "test"), /must be an array/)
+  assert.throws(() => parseLayer({ projectFactsTools: [""] }, "test"), /empty name/)
+  assert.throws(
+    () => parseLayer({ projectFactsTools: Array.from({ length: 9 }, (_, index) => "t" + index) }, "test"),
+    /at most 8/,
+  )
+})
 console.log("\n" + passed + " passed, " + failed + " failed")
 if (failed > 0) process.exit(1)

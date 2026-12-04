@@ -101,6 +101,8 @@ export interface ResolvedConfig {
   projectFactsMaxTokens: number
   /** Reserved for a paid proposer; not read by the facts modules. */
   projectFactsPropose: boolean
+  /** Host tool names the project-facts learner may observe above the shell/edit sets. */
+  projectFactsTools: string[]
   /** Erode one tool result larger than this many characters. */
   maxResultChars: number
   /** Register the `/context` command. */
@@ -182,6 +184,7 @@ export const DEFAULT_CONFIG: ResolvedConfig = {
   projectFactsMaxFacts: 4,
   projectFactsMaxTokens: 150,
   projectFactsPropose: false,
+  projectFactsTools: ["smart_context", "gortex"],
   maxResultChars: 4_000,
   manualCommand: true,
   updateCheck: true,
@@ -459,6 +462,29 @@ export function parseRefSources(raw: unknown, where: string): Record<string, Ref
   return out
 }
 
+function parseProjectFactsTools(raw: unknown, source: string): string[] {
+  if (!Array.isArray(raw)) {
+    throw new Error(`config: projectFactsTools in ${source} must be an array of tool names`)
+  }
+  const out: string[] = []
+  for (const value of raw) {
+    if (typeof value !== "string") {
+      throw new Error(`config: projectFactsTools in ${source} must contain only strings`)
+    }
+    const name = value.trim()
+    if (name.length === 0) {
+      throw new Error(`config: projectFactsTools in ${source} must not contain an empty name`)
+    }
+    if (name.length > 64) {
+      throw new Error(`config: projectFactsTools in ${source} names must be at most 64 characters`)
+    }
+    if (!out.includes(name)) out.push(name)
+  }
+  if (out.length > 8) {
+    throw new Error(`config: projectFactsTools in ${source} must name at most 8 tools`)
+  }
+  return out
+}
 /**
  * Validate and clamp one layer.
  *
@@ -492,6 +518,10 @@ export function parseLayer(value: unknown, source: string): Partial<ResolvedConf
     }
     if (key === "refSources") {
       out.refSources = parseRefSources(raw, source)
+      continue
+    }
+    if (key === "projectFactsTools") {
+      out.projectFactsTools = parseProjectFactsTools(raw, source)
       continue
     }
     if (key === "defaultRefSource") {
@@ -537,6 +567,7 @@ export function resolveConfig(layers: { package?: unknown; options?: unknown; us
     profiles: { ...DEFAULT_CONFIG.profiles },
     modelProfiles: {},
     refSources: { ...DEFAULT_CONFIG.refSources },
+    projectFactsTools: [...DEFAULT_CONFIG.projectFactsTools],
   }
   const sources: Array<[unknown, string]> = [
     [layers.package, "package options"],

@@ -38,6 +38,7 @@ import { JobRegistry } from "../../core/run/jobs.ts"
 import { PersistentShell } from "../../core/run/shell.ts"
 import { TimingStore } from "../../core/run/timings.ts"
 import { createRunTool, TOOL_DESCRIPTION as RUN_TOOL_DESCRIPTION, TOOL_INPUT as RUN_TOOL_INPUT, TOOL_NAME as RUN_TOOL_NAME } from "../../core/run/tool.ts"
+import { mergeObservations, observationFromRun } from "../../core/facts-learn.ts"
 import { readPluginVersion } from "./version.ts"
 import { sweepOrphanedSessions } from "./sessions.ts"
 import type { PluginContext, Registration } from "./types.ts"
@@ -168,6 +169,18 @@ export async function setup(ctx: PluginContext): Promise<() => Promise<void>> {
     timings: runTimings,
     directoryOf: (sessionID) => directoryOf(ctx, sessionID),
     warn,
+    onObservation: async (sessionID, outcome) => {
+      if (!config.projectFacts) return
+      const observation = observationFromRun(outcome, sessionID)
+      if (observation === undefined) return
+      try {
+        await store.mutate(sessionID, (record) => {
+          record.observations = mergeObservations(record.observations, [observation])
+        })
+      } catch (error) {
+        warn("project facts observation could not be stored: " + messageOf(error))
+      }
+    },
   })
   try {
     registrations.push(await ctx.tool.transform((editor) => editor.add(runTool)))
