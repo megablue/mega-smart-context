@@ -2421,6 +2421,21 @@ outcome = await tool.execute({ action: "patch", patch: { facts: { a: null } } },
 outcome = await tool.execute({ action: "read", key: "facts" }, callContext)
 ok(!outcome.content[0].text.includes('"a"'), "null deletes one map entry")
 
+// A model that serializes its patch as text must not lose the write. The wire
+// schema and parsePatch both accept a JSON string; before the schema did, the
+// host rejected the call with "patch: Expected object" and nothing landed.
+ok(
+  JSON.stringify(tool.input.properties.patch).includes('"string"'),
+  "the patch schema accepts a JSON string as well as an object",
+)
+outcome = await tool.execute(
+  { action: "patch", patch: JSON.stringify({ facts: { from_string: "landed" } }) },
+  callContext,
+)
+ok(outcome.content[0].text.includes("stored facts"), "a stringified patch is applied, not rejected")
+outcome = await tool.execute({ action: "read", key: "facts" }, callContext)
+ok(outcome.content[0].text.includes("from_string"), "the stringified patch landed")
+
 outcome = await tool.execute({ action: "patch", patch: { notes: "z".repeat(20_000) } }, callContext)
 ok(outcome.content[0].text.includes("rejected"), "an over-cap memory write is rejected")
 outcome = await tool.execute({ action: "read", key: "notes" }, callContext)

@@ -51,9 +51,12 @@ export const TOOL_INPUT = {
       description: "What to do. See the tool description for each action.",
     },
     patch: {
-      type: "object",
-      additionalProperties: true,
-      description: "For action:patch. Keys: goal, plan, facts, files, decisions, open, refs, notes.",
+      anyOf: [
+        { type: "object", additionalProperties: true },
+        { type: "string" },
+      ],
+      description:
+        "For action:patch. Keys: goal, plan, facts, files, decisions, open, refs, notes. A JSON string of the patch is accepted too.",
     },
     reason: {
       type: "string",
