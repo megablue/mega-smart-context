@@ -74,6 +74,11 @@ export const MAX_LOOP_GUARD_SIGNATURE = 120
 export const MAX_LOOP_GUARD_LABEL = 80
 /** The longest stored redirect, in characters. */
 export const MAX_LOOP_GUARD_REDIRECT = 600
+/** How many distinct failure signatures the failures redirect names. */
+const MAX_REPORTED_FAILURES = 3
+/** Per-item caps, so three named failures still fit the redirect budget. */
+const REPORTED_FAILURE_LABEL = 40
+const REPORTED_FAILURE_SIGNATURE = 64
 
 const MAX_TURN_ID = 200
 const MAX_COUNTER = 1_000_000
@@ -702,6 +707,31 @@ function safeText(text: string, max: number): string {
   return text.replace(/`/gu, "'").replace(/\s+/gu, " ").trim().slice(0, max)
 }
 
+/**
+ * The top error signatures for the failures redirect, each with a
+ * representative call label when one is still in `repeatKeys`. Sorted by
+ * count then signature, so two passes over the same state render the same line.
+ */
+function topFailureLines(state: LoopGuardState): string[] {
+  const labels = new Map<string, string>()
+  for (const entry of Object.values(state.repeatKeys)) {
+    if (!labels.has(entry.signature)) labels.set(entry.signature, entry.label)
+  }
+  return Object.entries(state.errorSigs)
+    .sort(
+      ([left, leftCount], [right, rightCount]) =>
+        rightCount - leftCount || (left < right ? -1 : left > right ? 1 : 0),
+    )
+    .slice(0, MAX_REPORTED_FAILURES)
+    .map(([signature, count]) => {
+      const error = safeText(signature, REPORTED_FAILURE_SIGNATURE)
+      const label = labels.get(signature)
+      return label === undefined
+        ? `${error} x${count}`
+        : `${safeText(label, REPORTED_FAILURE_LABEL)}: ${error} x${count}`
+    })
+}
+
 function nudgeText(
   reason: LoopGuardReason,
   state: LoopGuardState,
@@ -718,9 +748,11 @@ function nudgeText(
     )
   }
   if (reason === "failures") {
+    const top = topFailureLines(state)
+    const named = top.length === 0 ? "" : ` (top errors: ${top.join("; ")})`
     return (
-      `process check: ${state.failures} failed calls and no test/build/typecheck in ${calls} calls (${env}). ` +
-      "Run a check or change the approach before editing again."
+      `process check: ${state.failures} failed calls${named} and no test/build/typecheck in ${calls} calls (${env}). ` +
+      "Do not re-investigate them; run a check or change the approach."
     )
   }
   if (reason === "edits") {

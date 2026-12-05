@@ -145,6 +145,32 @@ test("five failures without a verification redirect after eight calls", () => {
   assert.equal(decision.state.failures, 5)
   assert.equal(decision.state.verifications, 0)
   assert.match(decision.redirect, /no test\/build\/typecheck/)
+  assert.match(decision.redirect, /top errors:/)
+  assert.match(decision.redirect, /bash make target-0: error: boom x5/)
+  assert.match(decision.redirect, /Do not re-investigate them/)
+})
+
+test("the failures redirect names only the top three signatures", () => {
+  const messages = [user("u1", "try things")]
+  const failures = [
+    ["make alpha-1", "Error: alpha"],
+    ["make alpha-2", "Error: alpha"],
+    ["make beta", "Error: beta"],
+    ["make gamma", "Error: gamma"],
+    ["make delta", "Error: delta"],
+  ]
+  for (const [index, [command, message]] of failures.entries()) {
+    messages.push(...failing("a" + index, "c" + index, "bash", { command }, message))
+  }
+  for (let index = 5; index < 8; index += 1) {
+    messages.push(call("a" + index, "c" + index, "read", { path: "file-" + index + ".ts" }), result("r" + index, "c" + index, "read", "text"))
+  }
+  const decision = updateLoopGuard(undefined, messages)
+  assert.equal(decision.reason, "failures")
+  assert.match(decision.redirect, /error: alpha x2/)
+  assert.match(decision.redirect, /error: beta x1/)
+  assert.match(decision.redirect, /error: delta x1/)
+  assert.doesNotMatch(decision.redirect, /error: gamma/)
 })
 
 test("eight edits without a check redirect, and a check resets the edit count", () => {
