@@ -430,3 +430,110 @@ test("a shell launcher's failing script is still a failure", () => {
   assert.equal(decision.state.failures, 0)
   assert.equal(decision.redirect, undefined)
 })
+
+function smartContext(id, callId, input, value = "stored") {
+  return [call(id, callId, "smart_context", input), result("r" + id, callId, "smart_context", value)]
+}
+
+function metaTurn(inputs) {
+  const messages = [user("u1", "tidy the memory")]
+  inputs.forEach((input, index) => messages.push(...smartContext("a" + index, "c" + index, input)))
+  return messages
+}
+
+function distinctPatches(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    action: "patch",
+    patch: { facts: { ["k" + index]: "v" + index } },
+  }))
+}
+
+test("the same successful compact call three times redirects on the meta rule", () => {
+  const messages = metaTurn([{ action: "compact" }, { action: "compact" }, { action: "compact" }])
+  const first = updateLoopGuard(undefined, messages)
+  assert.equal(first.reason, "meta")
+  assert.equal(first.state.redirected, true)
+  assert.equal(first.state.failures, 0, "the compacts succeeded; the loop is repetition, not failure")
+  assert.match(first.redirect, /smart_context compact/)
+  assert.match(first.redirect, /same call 3x/)
+  assert.match(first.redirect, /Batch the remaining memory writes into one patch/)
+
+  const same = updateLoopGuard(first.state, messages)
+  assert.equal(same.redirect, first.redirect, "a repeated pass renders the same redirect")
+})
+
+test("below both meta thresholds nothing redirects", () => {
+  const twoCompacts = updateLoopGuard(undefined, metaTurn([{ action: "compact" }, { action: "compact" }]))
+  assert.equal(twoCompacts.redirect, undefined)
+
+  const elevenPatches = updateLoopGuard(undefined, metaTurn(distinctPatches(11)))
+  assert.equal(elevenPatches.redirect, undefined)
+  const wide = Object.entries(elevenPatches.state.metaRepeats).find(([key]) => key.endsWith("|*"))
+  assert.equal(wide?.[1].count, 11)
+})
+
+test("twelve distinct patches in one turn redirect as bookkeeping churn", () => {
+  const decision = updateLoopGuard(undefined, metaTurn(distinctPatches(12)))
+  assert.equal(decision.reason, "meta")
+  assert.match(decision.redirect, /12 .*smart_context patch.* calls/)
+  assert.match(decision.redirect, /not progress on the task/)
+})
+
+test("the meta rule fires even in a green turn", () => {
+  const messages = [user("u1", "fix and tidy")]
+  messages.push(call("a0", "c0", "bash", { command: "npm test" }))
+  messages.push(result("r0", "c0", "bash", "12 passed"))
+  for (let index = 0; index < 3; index += 1) {
+    messages.push(...smartContext("a" + (index + 1), "c" + (index + 1), { action: "compact" }))
+  }
+  const decision = updateLoopGuard(undefined, messages)
+  assert.equal(loopGuardGreen(decision.state), true, "the turn verified green before the bookkeeping loop")
+  assert.equal(decision.reason, "meta")
+  assert.equal(decision.state.failures, 0)
+})
+
+test("repeated smart_context reads and stats never fire the meta rule", () => {
+  const reads = updateLoopGuard(undefined, metaTurn(Array.from({ length: 15 }, () => ({ action: "read" }))))
+  assert.equal(reads.redirect, undefined)
+  const stats = updateLoopGuard(undefined, metaTurn(Array.from({ length: 15 }, () => ({ action: "stats" }))))
+  assert.equal(stats.redirect, undefined)
+})
+
+test("the meta rule respects a disabled nudge budget", () => {
+  const messages = metaTurn([{ action: "compact" }, { action: "compact" }, { action: "compact" }])
+  const decision = updateLoopGuard(undefined, messages, { nudges: 0 })
+  assert.equal(decision.redirect, undefined)
+  assert.equal(decision.state.redirected, false)
+})
+
+test("a new user turn resets the meta counters", () => {
+  const messages = metaTurn([{ action: "compact" }, { action: "compact" }, { action: "compact" }])
+  const first = updateLoopGuard(undefined, messages)
+  assert.equal(first.reason, "meta")
+
+  const next = [...messages, user("u2", "work"), ...smartContext("a9", "c9", { action: "compact" })]
+  const decision = updateLoopGuard(first.state, next)
+  assert.equal(decision.redirect, undefined)
+  assert.equal(decision.state.redirected, false)
+  assert.equal(decision.state.metaRepeats["smart_context|compact|*"]?.count, 1)
+})
+
+test("normalization bounds the meta repeat map", () => {
+  const normalized = normalizeLoopGuard({
+    metaRepeats: {
+      "smart_context|compact|abc": { count: 2, signature: "compact", label: "smart_context compact" },
+      "smart_context|patch|*": { count: 12, signature: "patch", label: "smart_context patch" },
+      bad: { count: 0, signature: "x", label: "y" },
+      nope: "junk",
+    },
+  })
+  assert.deepEqual(Object.keys(normalized.metaRepeats).sort(), ["smart_context|compact|abc", "smart_context|patch|*"])
+  assert.equal(normalized.metaRepeats["smart_context|patch|*"].count, 12)
+
+  const many = {}
+  for (let index = 0; index < MAX_LOOP_GUARD_SIGNATURES + 10; index += 1) {
+    many["k" + index] = { count: 1, signature: "s", label: "l" }
+  }
+  const capped = normalizeLoopGuard({ metaRepeats: many })
+  assert.equal(Object.keys(capped.metaRepeats).length, MAX_LOOP_GUARD_SIGNATURES)
+})

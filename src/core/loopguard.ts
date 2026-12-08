@@ -4,11 +4,13 @@
  *
  * It is deliberately a state machine over tool calls, not a second model call:
  * the same failed call and error signature three times, five failures without a
- * verification, eight edits without a check, or a turn that has run past its
- * envelope with the same failure still repeating. The first match in a turn
- * produces one line; a turn that has verified green produces none.
+ * verification, eight edits without a check, a turn that has run past its
+ * envelope with the same failure still repeating, or the same successful
+ * memory-bookkeeping call (`smart_context` patch/compact/extend) repeated in
+ * one turn. The first match in a turn produces one line; a turn that has
+ * verified green produces none of the failure rules.
  *
- * The state is compact (counters, two bounded maps and the stored redirect), so
+ * The state is compact (counters, three bounded maps and the stored redirect), so
  * it can live on the session record and be normalized after a restart. The
  * redirect is appended to the trailing state note, after the current turn, so
  * every earlier byte of the payload stays put and a provider prefix cache keeps
@@ -31,7 +33,7 @@ import { isRealUser } from "./view.ts"
 export type LoopGuardMode = "default" | "aggressive"
 
 /** Why a turn got its redirect. */
-export type LoopGuardReason = "repeat" | "failures" | "edits" | "envelope"
+export type LoopGuardReason = "repeat" | "failures" | "edits" | "envelope" | "meta"
 
 /** What the caller can tune without changing the state machine. */
 export interface LoopGuardOptions {
@@ -79,6 +81,11 @@ const MAX_REPORTED_FAILURES = 3
 /** Per-item caps, so three named failures still fit the redirect budget. */
 const REPORTED_FAILURE_LABEL = 40
 const REPORTED_FAILURE_SIGNATURE = 64
+/** Identical `smart_context` bookkeeping calls (patch/compact/extend) in one turn that count as a loop. */
+const META_IDENTICAL_THRESHOLD = 3
+/** Calls of one bookkeeping action in one turn, distinct inputs included, that count as churn. */
+const META_ACTION_THRESHOLD = 12
+const META_ACTIONS = new Set(["patch", "compact", "extend"])
 
 const MAX_TURN_ID = 200
 const MAX_COUNTER = 1_000_000
@@ -195,6 +202,7 @@ export function emptyLoopGuard(): LoopGuardState {
     newFiles: 0,
     errorSigs: {},
     repeatKeys: {},
+    metaRepeats: {},
     redirected: false,
     samples: [],
   }
@@ -222,7 +230,7 @@ function normalizeRepeat(value: unknown): LoopGuardRepeat | undefined {
 }
 
 function normalizeReason(value: unknown): LoopGuardReason | undefined {
-  return value === "repeat" || value === "failures" || value === "edits" || value === "envelope"
+  return value === "repeat" || value === "failures" || value === "edits" || value === "envelope" || value === "meta"
     ? value
     : undefined
 }
@@ -230,7 +238,7 @@ function normalizeReason(value: unknown): LoopGuardReason | undefined {
 /**
  * Coerce a stored guard state into one the state machine can trust.
  *
- * Every string is bounded, every counter is a non-negative integer, the two
+ * Every string is bounded, every counter is a non-negative integer, the
  * per-call maps are capped to the newest entries and the sample list is capped
  * to the newest green turns. A non-object returns `undefined`, which the caller
  * treats as "no guard state yet".
@@ -267,6 +275,14 @@ export function normalizeLoopGuard(value: unknown): LoopGuardState | undefined {
       const normalized = normalizeRepeat(repeat)
       const fingerprint = boundedText(key, MAX_LOOP_GUARD_SIGNATURE * 3)
       if (normalized !== undefined && fingerprint !== undefined) state.repeatKeys[fingerprint] = normalized
+    }
+  }
+  if (isPlainObject(value.metaRepeats)) {
+    const entries = Object.entries(value.metaRepeats)
+    for (const [key, repeat] of entries.slice(Math.max(0, entries.length - MAX_LOOP_GUARD_SIGNATURES))) {
+      const normalized = normalizeRepeat(repeat)
+      const fingerprint = boundedText(key, MAX_LOOP_GUARD_SIGNATURE * 3)
+      if (normalized !== undefined && fingerprint !== undefined) state.metaRepeats[fingerprint] = normalized
     }
   }
 
@@ -648,6 +664,7 @@ function resetCounters(state: LoopGuardState): void {
   state.newFiles = 0
   state.errorSigs = {}
   state.repeatKeys = {}
+  state.metaRepeats = {}
 }
 
 function trimMap<T>(map: Record<string, T>): void {
@@ -674,6 +691,7 @@ function foldCall(state: LoopGuardState, call: CompletedCall, index: number): vo
     state.editsAtVerify = state.edits
     state.lastVerifyOk = !failure.failed
   }
+  trackMetaRepeat(state, canonical, call.input)
   if (!failure.failed) return
 
   state.failures += 1
@@ -692,6 +710,41 @@ function foldCall(state: LoopGuardState, call: CompletedCall, index: number): vo
   entry.signature = signature
   entry.label = callLabel(canonical, call.input)
   state.repeatKeys[key] = entry
+}
+
+function trackMetaRepeat(state: LoopGuardState, canonical: string, input: unknown): void {
+  if (canonical !== "smart_context" || !isPlainObject(input)) return
+  const action = input.action
+  if (typeof action !== "string" || !META_ACTIONS.has(action)) return
+  const label = `${canonical} ${action}`
+  const fingerprint = fingerprintOf(input)
+  for (const key of [`${canonical}|${action}|${fingerprint}`, `${canonical}|${action}|*`]) {
+    const entry = state.metaRepeats[key] ?? { count: 0, signature: action, label }
+    entry.count += 1
+    entry.signature = action
+    entry.label = label
+    state.metaRepeats[key] = entry
+  }
+}
+
+interface MetaRepeat {
+  readonly entry: LoopGuardRepeat
+  readonly wide: boolean
+}
+
+function bestMetaRepeat(state: LoopGuardState): MetaRepeat | undefined {
+  let identical: MetaRepeat | undefined
+  let wide: MetaRepeat | undefined
+  for (const [key, entry] of Object.entries(state.metaRepeats)) {
+    const isWide = key.endsWith("|*")
+    if (entry.count < (isWide ? META_ACTION_THRESHOLD : META_IDENTICAL_THRESHOLD)) continue
+    if (isWide) {
+      if (wide === undefined || entry.count > wide.entry.count) wide = { entry, wide: true }
+    } else if (identical === undefined || entry.count > identical.entry.count) {
+      identical = { entry, wide: false }
+    }
+  }
+  return identical ?? wide
 }
 
 function bestRepeat(state: LoopGuardState): LoopGuardRepeat | undefined {
@@ -737,9 +790,23 @@ function nudgeText(
   state: LoopGuardState,
   envelope: number,
   repeat: LoopGuardRepeat | undefined,
+  meta?: MetaRepeat,
 ): string {
   const calls = state.calls
   const env = `envelope ${envelope}`
+  if (reason === "meta" && meta !== undefined) {
+    const label = safeText(meta.entry.label, MAX_LOOP_GUARD_LABEL)
+    if (meta.wide) {
+      return (
+        `process check: ${meta.entry.count} \`${label}\` calls in this turn at ${calls} calls (${env}) are memory bookkeeping, not progress on the task. ` +
+        "Batch the remaining memory writes into one patch, or return to the task instead of repeating them."
+      )
+    }
+    return (
+      `process check: \`${label}\` has repeated the same call ${meta.entry.count}x in this turn at ${calls} calls (${env}), whether or not each one succeeded. ` +
+      "Batch the remaining memory writes into one patch, or return to the task instead of repeating bookkeeping."
+    )
+  }
   if (reason === "repeat" && repeat !== undefined) {
     return (
       `process check: \`${safeText(repeat.label, MAX_LOOP_GUARD_LABEL)}\` has repeated the same failure ` +
@@ -777,9 +844,14 @@ function decide(
     typeof options.nudges === "number" && Number.isFinite(options.nudges)
       ? Math.max(0, Math.floor(options.nudges))
       : 1
-  if (nudges <= 0 || loopGuardGreen(state)) return undefined
+  if (nudges <= 0) return undefined
 
   const envelope = Math.max(minCallsOf(options), loopGuardEnvelope(state, options))
+  const meta = bestMetaRepeat(state)
+  if (meta !== undefined) {
+    return { reason: "meta", text: nudgeText("meta", state, envelope, undefined, meta) }
+  }
+  if (loopGuardGreen(state)) return undefined
   const repeat = bestRepeat(state)
   if (repeat !== undefined) {
     return { reason: "repeat", text: nudgeText("repeat", state, envelope, repeat) }
@@ -858,6 +930,7 @@ export function updateLoopGuard(
   }
   trimMap(state.errorSigs)
   trimMap(state.repeatKeys)
+  trimMap(state.metaRepeats)
 
   if (!state.redirected) {
     const decision = decide(state, options)

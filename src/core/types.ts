@@ -548,7 +548,7 @@ export interface LoopGuardRepeat {
 /**
  * The loop guard's compact state for the newest prompt-turn.
  *
- * It is a fold of completed tool calls, not a transcript: counters, two bounded
+ * It is a fold of completed tool calls, not a transcript: counters, three bounded
  * maps and one stored redirect. On a new user turn the counters reset and a
  * green turn's call count is folded into `samples`, the session-local envelope
  * history. `normalizeLoopGuard` in `loopguard.ts` clamps everything read back
@@ -586,10 +586,12 @@ export interface LoopGuardState {
   errorSigs: Record<string, number>
   /** Call fingerprint + signature -> repeat entry, bounded by MAX_LOOP_GUARD_SIGNATURES. */
   repeatKeys: Record<string, LoopGuardRepeat>
+  /** `smart_context` bookkeeping repeats: action+fingerprint keys (identical calls) and action-wide `|*` keys (churn), bounded likewise. */
+  metaRepeats: Record<string, LoopGuardRepeat>
   /** Whether this turn already received its one redirect. */
   redirected: boolean
   /** Why the redirect fired, when it did. */
-  redirectReason?: "repeat" | "failures" | "edits" | "envelope"
+  redirectReason?: "repeat" | "failures" | "edits" | "envelope" | "meta"
   /** The call count when the redirect fired. */
   redirectAt?: number
   /** The rendered redirect, kept so two passes over the same turn are byte-identical. */
