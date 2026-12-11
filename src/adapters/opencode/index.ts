@@ -206,7 +206,11 @@ export async function setup(ctx: PluginContext): Promise<() => Promise<void>> {
               },
               projectFor: async (sessionID) => {
                 try {
-                  return { store: project.store, key: await project.keyFor(sessionID) }
+                  return {
+                    store: project.store,
+                    globalKey: project.globalKey,
+                    key: await project.keyFor(sessionID),
+                  }
                 } catch (error) {
                   warn(
                     "project key resolution failed for " +

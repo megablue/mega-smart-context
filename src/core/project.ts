@@ -52,8 +52,8 @@ export interface ProjectKey {
   storageKey: string
   /** The same normalized root, kept as a readable alias for adapters and status. */
   root: string
-  /** Whether the key came from a git root or from the session directory. */
-  source: "git" | "directory"
+  /** Whether the key came from a git root, the session directory or the host. */
+  source: "git" | "directory" | "global"
 }
 
 export interface ProjectKeyInput {
@@ -198,6 +198,23 @@ export function projectKeyFor(input: ProjectKeyInput | string, gitRoot?: string 
     storageKey: "project/" + hash,
     root: key,
     source: git.length > 0 ? "git" : "directory",
+  }
+}
+
+/**
+ * Build the host-global key: one record shared by every project on this host.
+ * The scope separates host-wide lessons by an axis the caller chooses, such as
+ * the platform, without letting a project key collide with it.
+ */
+export function globalProjectKey(scope = "host"): ProjectKey {
+  const key = normalizeProjectRoot("global:" + scope).toLowerCase() || "global:host"
+  const hash = projectHash(key)
+  return {
+    key,
+    hash,
+    storageKey: "global/" + hash,
+    root: key,
+    source: "global",
   }
 }
 

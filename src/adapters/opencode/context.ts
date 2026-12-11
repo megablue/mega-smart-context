@@ -145,7 +145,13 @@ export async function runContextTransform(
   let project: ProjectSessionDeps | undefined
   if (deps.project !== undefined) {
     try {
-      project = { store: deps.project.store, key: await deps.project.keyFor(sessionID), warn: deps.warn }
+      project = {
+        store: deps.project.store,
+        globalStore: deps.project.store,
+        globalKey: deps.project.globalKey,
+        key: await deps.project.keyFor(sessionID),
+        warn: deps.warn,
+      }
     } catch (error) {
       deps.warn(
         "project key resolution failed for " + sessionID + ": " + (error instanceof Error ? error.message : String(error)),

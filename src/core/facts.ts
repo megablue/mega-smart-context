@@ -61,6 +61,7 @@ export const FACT_HEADER = "# Learned project facts"
 /** Families grounded in an observed command outcome. */
 export type FactFamily =
   | "form_repair"
+  | "code_repair"
   | "absent_tool"
   | "boundary"
   | "arg_repair"
@@ -70,6 +71,7 @@ export type FactFamily =
 
 export const FACT_FAMILIES: ReadonlyArray<FactFamily> = [
   "form_repair",
+  "code_repair",
   "absent_tool",
   "boundary",
   "tool_error",
@@ -81,6 +83,7 @@ export const FACT_FAMILIES: ReadonlyArray<FactFamily> = [
 /** Families whose claim is high-stakes: one clean contradiction retires them. */
 export const HIGH_STAKES: Readonly<Record<FactFamily, boolean>> = {
   form_repair: false,
+  code_repair: true,
   absent_tool: true,
   boundary: true,
   arg_repair: false,
@@ -301,7 +304,26 @@ export function factId(family: FactFamily, params: Record<string, string> = {}):
         "-" +
         shortHash(p("failed") + "\u0000" + p("worked"), 6)
       )
+    case "code_repair":
+      return (
+        "code_repair:" +
+        slug(p("failed"), 18) +
+        ">" +
+        slug(p("worked"), 18) +
+        "-" +
+        shortHash(p("failed") + "\u0000" + p("worked"), 6)
+      )
   }
+}
+
+const CODE_FORM_LABELS: Readonly<Record<string, string>> = {
+  "powershell-in-template-literal": "PowerShell in an execute template literal",
+  "powershell-file": "a .ps1 file run with -File",
+}
+
+/** The readable wording for a canonical code form. */
+function codeLabel(form: string): string {
+  return CODE_FORM_LABELS[form] ?? form
 }
 
 /** The plain-language claim for a family and its (already redacted) parameters. */
@@ -316,6 +338,15 @@ export function claimFor(family: FactFamily, params: Record<string, string> = {}
       return error.length > 0
         ? `\`${failed}\` fails here with ${error}; \`${worked}\` works.`
         : `\`${failed}\` fails here; \`${worked}\` works.`
+    }
+    case "code_repair": {
+      const failed = codeLabel(p("failed"))
+      const worked = codeLabel(p("worked"))
+      if (failed.length === 0 || worked.length === 0) return ""
+      const error = p("error")
+      return error.length > 0
+        ? `${failed} fails here with ${error}; ${worked} works.`
+        : `${failed} fails here; ${worked} works.`
     }
     case "absent_tool": {
       const tool = p("tool")

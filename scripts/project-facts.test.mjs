@@ -38,6 +38,7 @@ import {
   ProjectStore,
   emptyProjectRecord,
   emptyToolUsage,
+  globalProjectKey,
   normalizeProjectRoot,
   normalizeProjectRecord,
   projectKeyFor,
@@ -143,6 +144,35 @@ function customMessages(id, name, value) {
     },
   ]
 }
+
+function executeMessages(id, code, value) {
+  return [
+    {
+      role: "assistant",
+      content: [{ type: "tool-call", id, name: "execute", input: { code } }],
+    },
+    {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          id,
+          name: "execute",
+          result: { type: "json", value },
+        },
+      ],
+    },
+  ]
+}
+
+const TEMPLATE_FAILURE = [
+  "const output = await tools.run({",
+  "  command: \`Get-ChildItem -Path .\`,",
+  "})",
+].join("\n")
+
+const PS1_SUCCESS =
+  'await tools.run({ command: "powershell -NoProfile -ExecutionPolicy Bypass -File ./repair.ps1" })'
 
 function observationsFor(sessionID, command, value) {
   return extractObservations(shellMessages(sessionID + "-call", command, value), { sessionID })
@@ -876,5 +906,189 @@ await test("parseLayer accepts projectFactsTools, trims, dedupes and rejects a n
     /at most 8/,
   )
 })
+await test("script errors get script signatures and unknown symbol is not swallowed", () => {
+  assert.equal(signatureOf("SyntaxError: Unexpected token '}'"), "script syntax")
+  assert.equal(signatureOf("Unexpected end of input"), "script syntax")
+  assert.equal(signatureOf("ReferenceError: foo is not defined"), "script reference")
+  assert.equal(signatureOf("Cannot read properties of undefined (reading 'x')"), "script reference")
+  assert.equal(signatureOf("Unknown symbol: Foo"), "unknown symbol")
+})
+
+await test("execute observations carry a canonical code form and intent", () => {
+  const failed = extractObservations(
+    executeMessages("e1", TEMPLATE_FAILURE, {
+      state: "failed",
+      output: "SyntaxError: Unexpected token '}'",
+    }),
+    { sessionID: "s1" },
+  )
+  assert.equal(failed.length, 1)
+  assert.equal(failed[0].tool, "execute")
+  assert.equal(failed[0].command, undefined)
+  assert.equal(failed[0].codeForm, "powershell-in-template-literal")
+  assert.equal(failed[0].codeIntent, "powershell")
+  assert.equal(failed[0].ok, false)
+  assert.equal(failed[0].signature, "script syntax")
+
+  const worked = extractObservations(
+    executeMessages("e2", PS1_SUCCESS, { state: "completed", output: "ok" }),
+    { sessionID: "s1" },
+  )
+  assert.equal(worked.length, 1)
+  assert.equal(worked[0].codeForm, "powershell-file")
+  assert.equal(worked[0].codeIntent, "powershell")
+  assert.equal(worked[0].ok, true)
+
+  const plain = extractObservations(
+    executeMessages("e3", "await tools.read({ path: 'x' })", { state: "completed", output: "ok" }),
+    { sessionID: "s1" },
+  )
+  assert.equal(plain.length, 0)
+})
+
+await test("a failed template literal and a later .ps1 file teach code_repair", () => {
+  const global = emptyProjectRecord(globalProjectKey("host:test"), NOW)
+  const messages = [
+    ...executeMessages("c1", TEMPLATE_FAILURE, {
+      state: "failed",
+      output: "ReferenceError: tools is not defined",
+    }),
+    ...executeMessages("c2", PS1_SUCCESS, { state: "completed", output: "ok" }),
+  ]
+  const observations = extractObservations(messages, { sessionID: "s1", turnID: "t1" })
+  assert.equal(observations.length, 2)
+  const result = foldObservations(global, observations, {
+    sessionID: "s1",
+    turnID: "t1",
+    now: NOW,
+    only: new Set(["code_repair"]),
+  })
+  assert.equal(result.candidates, 1)
+  const fact = Object.values(global.candidates)[0]
+  assert.equal(fact.family, "code_repair")
+  assert.equal(
+    fact.claim,
+    "PowerShell in an execute template literal fails here with a script reference error; a .ps1 file run with -File works.",
+  )
+})
+
+await test("global folds learn code_repair while project folds exclude it", () => {
+  const observations = extractObservations(
+    [
+      ...executeMessages("c1", TEMPLATE_FAILURE, {
+        state: "failed",
+        output: "SyntaxError: Unexpected token",
+      }),
+      ...executeMessages("c2", PS1_SUCCESS, { state: "completed", output: "ok" }),
+    ],
+    { sessionID: "s1", turnID: "t1" },
+  )
+  const global = emptyProjectRecord(globalProjectKey("host:test"), NOW)
+  const project = emptyProjectRecord(PROJECT, NOW)
+  foldObservations(global, observations, {
+    sessionID: "s1",
+    turnID: "t1",
+    now: NOW,
+    only: new Set(["code_repair"]),
+  })
+  foldObservations(project, observations, {
+    sessionID: "s1",
+    turnID: "t1",
+    now: NOW,
+    except: new Set(["code_repair"]),
+  })
+  const globalCode = Object.values(global.candidates).filter((fact) => fact.family === "code_repair")
+  assert.equal(globalCode.length, 1)
+  assert.equal(Object.values(project.candidates).some((fact) => fact.family === "code_repair"), false)
+  assert.equal(Object.keys(project.facts).length + Object.keys(project.candidates).length, 0)
+})
+
+await test("a later failed template literal confirms and fires the code_repair fact", () => {
+  const global = emptyProjectRecord(globalProjectKey("host:test"), NOW)
+  const first = extractObservations(
+    [
+      ...executeMessages("c1", TEMPLATE_FAILURE, {
+        state: "failed",
+        output: "SyntaxError: Unexpected token",
+      }),
+      ...executeMessages("c2", PS1_SUCCESS, { state: "completed", output: "ok" }),
+    ],
+    { sessionID: "s1", turnID: "t1" },
+  )
+  foldObservations(global, first, {
+    sessionID: "s1",
+    turnID: "t1",
+    now: NOW,
+    only: new Set(["code_repair"]),
+  })
+  const id = Object.keys(global.candidates)[0]
+  assert.ok(id)
+  const again = extractObservations(
+    executeMessages("c3", TEMPLATE_FAILURE, {
+      state: "failed",
+      output: "ReferenceError: x is not defined",
+    }),
+    { sessionID: "s2", turnID: "t2" },
+  )
+  foldObservations(global, again, {
+    sessionID: "s2",
+    turnID: "t2",
+    now: NOW + 1,
+    only: new Set(["code_repair"]),
+  })
+  const fact = global.candidates[id]
+  assert.equal(fact.lifecycle.confirms.length, 2)
+  assert.ok(fact.lifecycle.fireDen >= 1)
+})
+
+await test("globalProjectKey is stable and storage keys start with global/", () => {
+  const key = globalProjectKey("host:test")
+  assert.equal(key.key, "global:host:test")
+  assert.equal(key.root, key.key)
+  assert.equal(key.source, "global")
+  assert.ok(key.storageKey.startsWith("global/"))
+  assert.equal(key.storageKey, globalProjectKey("Host:TEST").storageKey)
+  assert.equal(key.hash, globalProjectKey("host:test").hash)
+})
+
+await test("a promoted global code_repair fact renders under the host header", () => {
+  const global = emptyProjectRecord(globalProjectKey("host:test"), NOW)
+  promote(
+    global,
+    {
+      family: "code_repair",
+      params: {
+        failed: "powershell-in-template-literal",
+        worked: "powershell-file",
+        error: "a script syntax error",
+      },
+      high: true,
+    },
+    "g",
+    K_PROMOTE,
+  )
+  add(global, {
+    family: "code_repair",
+    params: {
+      failed: "powershell-in-template-literal",
+      worked: "powershell-file",
+      error: "a script syntax error",
+    },
+    high: true,
+  }, "g-gate", 4)
+  const rendered = renderFacts(global, {
+    header: "# Learned host microskills",
+    maxFacts: 1,
+    maxTokens: 80,
+  })
+  assert.ok(rendered.text.startsWith("# Learned host microskills"))
+  assert.ok(
+    rendered.text.includes(
+      "PowerShell in an execute template literal fails here with a script syntax error; a .ps1 file run with -File works.",
+    ),
+  )
+  assert.equal(rendered.ids.length, 1)
+})
+
 console.log("\n" + passed + " passed, " + failed + " failed")
 if (failed > 0) process.exit(1)

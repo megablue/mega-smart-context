@@ -15,6 +15,7 @@ import { execFileSync } from "node:child_process"
 
 import {
   ProjectStore,
+  globalProjectKey,
   projectKeyFor,
   type ProjectKey,
   type ProjectStoragePort,
@@ -24,6 +25,8 @@ import type { PluginContext } from "./types.ts"
 
 export interface ProjectResolver {
   readonly store: ProjectStore
+  /** The host-global record every project shares. */
+  readonly globalKey: ProjectKey
   keyFor(sessionID: string): Promise<ProjectKey>
 }
 
@@ -46,11 +49,13 @@ export function createProjectResolver(
   warn: (line: string) => void,
 ): ProjectResolver {
   const store = new ProjectStore(ctx.storage as ProjectStoragePort | undefined, { warn })
+  const globalKey = globalProjectKey("host:" + process.platform)
   const keys = new Map<string, ProjectKey>()
   const roots = new Map<string, string | null>()
 
   return {
     store,
+    globalKey,
     async keyFor(sessionID: string): Promise<ProjectKey> {
       const cached = keys.get(sessionID)
       if (cached !== undefined) return cached

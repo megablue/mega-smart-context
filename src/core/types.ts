@@ -636,6 +636,10 @@ export interface ToolObservation {
   tool: string
   /** Redacted, whitespace-normalized command for a shell tool. */
   command?: string
+  /** A redacted canonical shape of code a script tool ran, never the code itself. */
+  codeForm?: string
+  /** The runtime a script observation targets, such as "powershell". */
+  codeIntent?: string
   exitCode?: number
   /** Canonical error signature, never the raw message. */
   signature?: string

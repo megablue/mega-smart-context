@@ -44,8 +44,10 @@ export interface CommandDeps {
   readonly resume?: (sessionID: string, text: string) => Promise<void>
   /** The loaded build's own version, shown by `status`. The adapter reads it. */
   readonly version?: string
-  /** The project store and key, when the host can resolve one for this session. */
-  readonly projectFor?: (sessionID: string) => Promise<{ store: ProjectStore; key: ProjectKey } | undefined>
+  /** The project store, key and host-global key, when the host can resolve them. */
+  readonly projectFor?: (
+    sessionID: string,
+  ) => Promise<{ store: ProjectStore; key: ProjectKey; globalKey?: ProjectKey } | undefined>
   readonly now?: () => number
 }
 
@@ -56,7 +58,11 @@ const USAGE =
  * The project-facts report: the lifecycle counts, then the exact block the next
  * pass would inject. An empty render says so rather than printing a bare header.
  */
-function factsReport(project: ProjectRecord, config: ResolvedConfig): string {
+function factsReport(
+  project: ProjectRecord,
+  global: ProjectRecord | undefined,
+  config: ResolvedConfig,
+): string {
   const rows = describeFacts(project)
   const active = rows.filter((row) => row.state === "ACTIVE").length
   const candidates = rows.filter((row) => row.state === "CANDIDATE").length
@@ -70,6 +76,25 @@ function factsReport(project: ProjectRecord, config: ResolvedConfig): string {
     config.projectFacts ? "projectFacts: on" : "projectFacts: off (nothing is injected)",
   ]
   lines.push("", rendered.length > 0 ? rendered : "no injectable facts")
+
+  // Host-wide microskills render independently of the project's facts, so the
+  // report shows them as their own block with their own caps.
+  if (global !== undefined) {
+    const globalRows = describeFacts(global)
+    const globalActive = globalRows.filter((row) => row.state === "ACTIVE").length
+    const globalCandidates = globalRows.filter((row) => row.state === "CANDIDATE").length
+    const globalRetired = Object.keys(global.retired).length
+    const globalRendered = renderFacts(global, {
+      header: "# Learned host microskills",
+      maxFacts: 1,
+      maxTokens: 80,
+    }).text
+    lines.push(
+      "",
+      `host microskills: ${globalActive} active · ${globalCandidates} candidate · ${globalRetired} retired`,
+      globalRendered.length > 0 ? globalRendered : "no injectable host microskills",
+    )
+  }
   return lines.join("\n")
 }
 
@@ -236,7 +261,11 @@ export async function runContextCommand(sessionID: string, args: string, deps: C
     const arg = text.slice("facts".length).trim()
     if (arg.length === 0) {
       const current = await project.store.load(project.key, { fresh: true })
-      await deps.reply(sessionID, factsReport(current, deps.config))
+      const global =
+        project.globalKey === undefined
+          ? undefined
+          : await project.store.load(project.globalKey, { fresh: true })
+      await deps.reply(sessionID, factsReport(current, global, deps.config))
       return
     }
     const [action, id] = arg.split(/\s+/u, 2)
@@ -245,9 +274,22 @@ export async function runContextCommand(sessionID: string, args: string, deps: C
       return
     }
     try {
-      const changed = await project.store.mutate(project.key, (facts) =>
-        action === "forget" ? forgetFact(facts, id) : unforgetFact(facts, id),
-      )
+      const current = await project.store.load(project.key, { fresh: true })
+      const owns = (record: ProjectRecord): boolean =>
+        action === "forget"
+          ? record.facts[id] !== undefined || record.candidates[id] !== undefined
+          : record.retired[id]?.reason === "forgotten"
+      let target: ProjectKey | undefined = owns(current) ? project.key : undefined
+      if (target === undefined && project.globalKey !== undefined) {
+        const global = await project.store.load(project.globalKey, { fresh: true })
+        if (owns(global)) target = project.globalKey
+      }
+      const changed =
+        target === undefined
+          ? false
+          : await project.store.mutate(target, (facts) =>
+              action === "forget" ? forgetFact(facts, id) : unforgetFact(facts, id),
+            )
       // The snapshot is the injection cache: a lifecycle change must not wait
       // for a new session to be seen.
       await deps.store.mutate(sessionID, (fresh) => {

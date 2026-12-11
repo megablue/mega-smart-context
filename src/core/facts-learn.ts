@@ -18,6 +18,7 @@ import {
   renderFacts,
   type FactDraft,
   type FactEvidence,
+  type FactFamily,
   type FactOutcome,
   type FactStore,
 } from "./facts.ts"
@@ -47,6 +48,13 @@ export const SHELL_TOOLS: ReadonlySet<string> = new Set([
   "exec",
 ])
 
+/**
+ * Script tools whose code is observed as a canonical shape. A top-level
+ * `execute` runs code the shell tools never see, so it gets its own form
+ * learning instead of a command.
+ */
+export const SCRIPT_TOOLS: ReadonlySet<string> = new Set(["execute"])
+
 const EDIT_TOOLS: ReadonlySet<string> = new Set([
   "edit",
   "multiedit",
@@ -75,6 +83,10 @@ export interface FoldOptions {
   now?: number
   /** Files the session edited, when the caller tracked them. */
   files?: string[]
+  /** When set, only these families may be learned or evidenced. */
+  only?: ReadonlySet<FactFamily>
+  /** Families never learned or evidenced in this fold. */
+  except?: ReadonlySet<FactFamily>
 }
 
 export interface FoldResult {
@@ -248,6 +260,26 @@ export function signatureOf(text: string, exitCode?: number): string {
     return "rejected"
   }
   if (lower.includes("timed out") || lower.includes("timeout")) return "timeout"
+  // Script failures are errors in the code, not a command that failed to run.
+  // These run before the exit-code fallback so a SyntaxError is never recorded
+  // as a generic non-zero exit.
+  if (
+    lower.includes("syntaxerror") ||
+    lower.includes("unexpected token") ||
+    lower.includes("unexpected end of input") ||
+    lower.includes("invalid token") ||
+    lower.includes("missing )")
+  ) {
+    return "script syntax"
+  }
+  if (
+    lower.includes("referenceerror") ||
+    lower.includes("unknown identifier") ||
+    lower.includes("is not defined") ||
+    lower.includes("cannot read properties of undefined")
+  ) {
+    return "script reference"
+  }
   if (
     lower.includes("command not found") ||
     lower.includes("is not recognized as an internal or external command") ||
@@ -308,6 +340,10 @@ export function signatureLabel(signature: string): string {
       return "a timeout"
     case "usage error":
       return "a usage error"
+    case "script syntax":
+      return "a script syntax error"
+    case "script reference":
+      return "a script reference error"
     default:
       return "a non-zero exit"
   }
@@ -403,6 +439,21 @@ function okOf(value: unknown, exitCode: number | undefined, text: string): boole
   return true
 }
 
+/**
+ * A script result is successful unless the host or the text says the script
+ * itself failed. The generic `okOf` reads shell prose and would miss a code
+ * error, so the script path gets its own check.
+ */
+function scriptOkOf(value: unknown, text: string): boolean {
+  const state = stateOf(value)
+  if (state === "failed" || state === "stopped" || state === "error") return false
+  if (isPlainObject(value) && value.isError === true) return false
+  if (/^\s*(?:SyntaxError|ReferenceError|TypeError|Unexpected token|Unknown identifier|is not defined)\b/iu.test(text)) {
+    return false
+  }
+  return true
+}
+
 function commandOf(input: unknown): string | undefined {
   if (typeof input === "string") return normalizeCommand(input)
   if (!isPlainObject(input)) return undefined
@@ -411,6 +462,44 @@ function commandOf(input: unknown): string | undefined {
   }
   if (Array.isArray(input.args)) {
     return normalizeCommand(input.args.filter((item): item is string => typeof item === "string").join(" "))
+  }
+  return undefined
+}
+
+/** The code a script tool ran, when the call carries it. */
+function codeOf(input: unknown): string | undefined {
+  if (typeof input === "string") return input
+  if (!isPlainObject(input)) return undefined
+  return typeof input.code === "string" ? input.code : undefined
+}
+
+const POWERSHELL_MARKERS: ReadonlyArray<RegExp> = [
+  /\bpowershell(?:\.exe)?\b/iu,
+  /\bpwsh(?:\.exe)?\b/iu,
+  /\$env:/u,
+  /\$LASTEXITCODE\b/u,
+  /\b(?:get|set|new|write|start|stop|test|invoke)-[a-z][\w-]*/iu,
+  /-NoProfile\b/iu,
+  /-ExecutionPolicy\b/iu,
+]
+
+function hasPowerShell(code: string): boolean {
+  return POWERSHELL_MARKERS.some((marker) => marker.test(code))
+}
+
+/**
+ * Canonical shape of executed code: a small closed set plus the runtime intent.
+ * The raw code is never stored; the form is what a later repair is described by.
+ */
+export function codeFormOf(code: string): { form: string; intent: string } | undefined {
+  if (!hasPowerShell(code)) return undefined
+  const fileRun =
+    /\.ps1\b/iu.test(code) &&
+    /-File\b/iu.test(code) &&
+    /\b(?:run|shell|exec|execFile|execFileSync|spawn|spawnSync)\b/u.test(code)
+  if (fileRun) return { form: "powershell-file", intent: "powershell" }
+  for (const match of code.matchAll(/`[^`]*`/gsu)) {
+    if (hasPowerShell(match[0])) return { form: "powershell-in-template-literal", intent: "powershell" }
   }
   return undefined
 }
@@ -471,22 +560,41 @@ export function extractObservations(
     if (stateOf(value) === "running") continue
     const shell = SHELL_TOOLS.has(call.name)
     const edit = EDIT_TOOLS.has(call.name)
+    const script = SCRIPT_TOOLS.has(call.name)
     const custom =
       !shell &&
       !edit &&
+      !script &&
       (options.customTools ?? []).some((name) => name.trim().toLowerCase() === call.name)
-    if (!shell && !edit && !custom) continue
+    if (!shell && !edit && !custom && !script) continue
     const text = textOfValue(value).slice(0, PARSE_LIMIT)
-    const command = shell ? commandOf(call.input) : undefined
-    const exitCode = exitCodeOf(value, text)
-    const ok = okOf(value, exitCode, text)
-    const signature = ok ? undefined : signatureOf(text, exitCode)
+    let command: string | undefined
+    let codeForm: string | undefined
+    let codeIntent: string | undefined
+    let exitCode: number | undefined
+    let ok: boolean
+    let signature: string | undefined
+    if (script) {
+      const code = codeOf(call.input)
+      const form = code === undefined ? undefined : codeFormOf(code)
+      // Code without a known shape is not evidence: a form family needs a form.
+      if (form === undefined) continue
+      codeForm = form.form
+      codeIntent = form.intent
+      ok = scriptOkOf(value, text)
+      signature = ok ? undefined : signatureOf(text)
+    } else {
+      command = shell ? commandOf(call.input) : undefined
+      exitCode = exitCodeOf(value, text)
+      ok = okOf(value, exitCode, text)
+      signature = ok ? undefined : signatureOf(text, exitCode)
+    }
     const missingTool =
       shell && !ok && signature === "command not found" && command !== undefined
         ? missingToolOf(text, command)
         : undefined
     const host = shell ? hostOf(text + " " + (command ?? "")) : undefined
-    const envVar = ok ? undefined : envVarOf(text)
+    const envVar = !script && !ok ? envVarOf(text) : undefined
     const empty = shell && ok ? text.trim().length === 0 : undefined
     const files = filesOf(call.name, call.input)
     observations.push({
@@ -495,6 +603,8 @@ export function extractObservations(
       callID: call.id,
       tool: call.name,
       command: command !== undefined && command.length > 0 ? redactText(command, MAX_OBSERVATION_COMMAND) : undefined,
+      codeForm,
+      codeIntent,
       exitCode,
       signature,
       missingTool,
@@ -570,6 +680,8 @@ function observationKey(observation: ToolObservation): string {
   return [
     observation.tool,
     observation.command ?? "",
+    observation.codeForm ?? "",
+    observation.codeIntent ?? "",
     observation.exitCode ?? "",
     observation.signature ?? "",
     observation.turnID ?? "",
@@ -638,6 +750,27 @@ function evidenceFor(
       return { kind: "contradict", session, step: 0, exercised: true, fired: false, files }
     }
     const fired = relevant.some((observation) => observation.command === failed && !observation.ok)
+    return { kind: "confirm", session, step: 0, exercised: true, fired, files }
+  }
+
+  if (fact.family === "code_repair") {
+    const failed = fact.params.failed
+    const worked = fact.params.worked
+    const relevant = observations.filter(
+      (observation) =>
+        observation.codeForm !== undefined &&
+        (observation.codeForm === failed || observation.codeForm === worked),
+    )
+    if (relevant.length === 0) return undefined
+    const contradiction = relevant.some(
+      (observation) =>
+        (observation.codeForm === worked && !observation.ok) ||
+        (observation.codeForm === failed && observation.ok),
+    )
+    if (contradiction) {
+      return { kind: "contradict", session, step: 0, exercised: true, fired: false, files }
+    }
+    const fired = relevant.some((observation) => observation.codeForm === failed && !observation.ok)
     return { kind: "confirm", session, step: 0, exercised: true, fired, files }
   }
 
@@ -758,8 +891,14 @@ export function foldObservations(
   const files = options.files ?? []
   const outcomes: FactOutcome[] = []
   const applied = new Set<string>()
+  const allowed = (family: FactFamily): boolean => {
+    if (options.only !== undefined && !options.only.has(family)) return false
+    if (options.except !== undefined && options.except.has(family)) return false
+    return true
+  }
 
   const apply = (draft: FactDraft, evidence: FactEvidence): void => {
+    if (!allowed(draft.family)) return
     if (applied.has(draft.id ?? factId(draft.family, draft.params ?? {}))) return
     const outcome = applyEvidence(record, draft, evidence, { now })
     if (outcome === undefined) return
@@ -786,6 +925,8 @@ export function foldObservations(
   for (const observation of ordered) {
     if (observation.ok || observation.command !== undefined) continue
     if (SHELL_TOOLS.has(observation.tool) || EDIT_TOOLS.has(observation.tool)) continue
+    // Script failures belong to the code-form family, not the tool-error family.
+    if (SCRIPT_TOOLS.has(observation.tool)) continue
     const signature = observation.signature
     if (signature === undefined) continue
     apply(
@@ -863,8 +1004,36 @@ export function foldObservations(
     }
   }
 
+  // A failed script shape repaired by a later working shape is a code lesson,
+  // separate from the shell command families above.
+  for (const observation of ordered) {
+    if (observation.ok) continue
+    if (observation.codeForm === undefined || observation.codeIntent === undefined) continue
+    const later = ordered.find(
+      (other) =>
+        other.order > observation.order &&
+        other.ok &&
+        other.codeIntent === observation.codeIntent &&
+        other.codeForm !== undefined &&
+        other.codeForm !== observation.codeForm,
+    )
+    if (later?.codeForm === undefined) continue
+    apply(
+      {
+        family: "code_repair",
+        params: {
+          failed: observation.codeForm,
+          worked: later.codeForm,
+          error: signatureLabel(observation.signature ?? "non-zero exit"),
+        },
+      },
+      { kind: "confirm", session, step, exercised: true, fired: true, files },
+    )
+  }
+
   // ---- new evidence for facts already known -------------------------------
   for (const fact of [...Object.values(record.facts), ...Object.values(record.candidates)]) {
+    if (!allowed(fact.family)) continue
     if (applied.has(fact.id)) continue
     const evidence = evidenceFor(fact, ordered, options)
     if (evidence === undefined) continue
