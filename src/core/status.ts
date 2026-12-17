@@ -19,7 +19,7 @@
 import type { ResolvedConfig } from "./config.ts"
 import { estimateTokens, formatTokens } from "./measure.ts"
 import { PRODUCT_NAME, budgetOf, noticePreview } from "./prompts.ts"
-import { choiceLabel, chooseProfile, modelLabel, type ProfileSource } from "./profiles.ts"
+import { choiceLabel, chooseProfile, modelLabel, profileNames, profileSummary, type ProfileSource } from "./profiles.ts"
 import type { SessionRecord } from "./types.ts"
 import type { ToolUsageSummary } from "./tool-usage.ts"
 
@@ -223,6 +223,56 @@ export interface ProfileReply {
   readonly text: string
 }
 
+/** Send the plugin's resume cue: one synthetic turn with no user message. */
+export interface ResumeRequest {
+  readonly sessionID: string
+}
+
+export interface ResumeReply {
+  readonly ok: boolean
+  readonly text: string
+}
+
+/** One row of a picker dialog, in the shape both halves understand. */
+export interface StatusChoice {
+  readonly value: string
+  readonly title: string
+  readonly description?: string
+}
+
+export interface DesktopRequest {
+  readonly sessionID: string
+}
+
+/**
+ * Everything the Desktop GUI draws for one session, computed once in the core
+ * so the CommonJS GUI half never re-implements the TUI's formatting.
+ */
+export interface DesktopReply {
+  readonly reply: StatsReply
+  readonly rows: ReadonlyArray<StatusRow>
+  readonly sidebar: ReadonlyArray<SidebarLine>
+  readonly sections: ReadonlyArray<PanelSection>
+  readonly profiles: ReadonlyArray<StatusChoice>
+  readonly purges: ReadonlyArray<StatusChoice>
+  readonly sidebarEnabled: boolean
+  readonly updateCheck: boolean
+}
+
+/** The daily update check's stored state, as the GUI holds it. */
+export interface UpdateRequest {
+  readonly checkedAt: number
+  readonly notified: string
+}
+
+export interface UpdateReply {
+  readonly due: boolean
+  readonly checkedAt: number
+  readonly latest?: string
+  readonly announce?: string
+  readonly message?: string
+}
+
 /** One reply the dialog can render, or the reason the values were refused. */
 export type SchemaResult<T> =
   | { readonly value: T }
@@ -239,6 +289,10 @@ export type StatusSchema<T> = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function isSessionID(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0
 }
 
 function isCount(value: unknown): value is number {
@@ -375,6 +429,93 @@ export function isProfileReply(value: unknown): value is ProfileReply {
   return isRecord(value) && typeof value.ok === "boolean" && typeof value.text === "string"
 }
 
+export function isResumeRequest(value: unknown): value is ResumeRequest {
+  return isRecord(value) && isSessionID(value.sessionID)
+}
+
+export function isResumeReply(value: unknown): value is ResumeReply {
+  return isRecord(value) && typeof value.ok === "boolean" && typeof value.text === "string"
+}
+
+export function isDesktopRequest(value: unknown): value is DesktopRequest {
+  return isRecord(value) && isSessionID(value.sessionID)
+}
+
+function isStatusRow(value: unknown): value is StatusRow {
+  if (!isRecord(value)) return false
+  if (typeof value.title !== "string" || typeof value.value !== "string") return false
+  if (value.description !== undefined && typeof value.description !== "string") return false
+  if (value.disabled !== undefined && typeof value.disabled !== "boolean") return false
+  return true
+}
+
+const TONES: ReadonlySet<string> = new Set(["title", "memory", "working", "meter", "value", "muted", "alert"])
+
+function isStatusSpan(value: unknown): value is StatusSpan {
+  return (
+    isRecord(value) &&
+    typeof value.text === "string" &&
+    typeof value.tone === "string" &&
+    TONES.has(value.tone)
+  )
+}
+
+function isSidebarLine(value: unknown): value is SidebarLine {
+  if (!isRecord(value) || !Array.isArray(value.spans) || !value.spans.every(isStatusSpan)) return false
+  return value.spread === undefined || typeof value.spread === "boolean"
+}
+
+function isPanelAction(value: unknown): value is PanelAction {
+  return (
+    isRecord(value) &&
+    (value.kind === "purge" || value.kind === "retire" || value.kind === "resume") &&
+    typeof value.id === "string"
+  )
+}
+
+function isPanelRow(value: unknown): value is PanelRow {
+  if (!isRecord(value) || !Array.isArray(value.spans) || !value.spans.every(isStatusSpan)) return false
+  return value.action === undefined || isPanelAction(value.action)
+}
+
+function isPanelSection(value: unknown): value is PanelSection {
+  return (
+    isRecord(value) &&
+    typeof value.title === "string" &&
+    Array.isArray(value.rows) &&
+    value.rows.every(isPanelRow)
+  )
+}
+
+function isStatusChoice(value: unknown): value is StatusChoice {
+  if (!isRecord(value)) return false
+  if (typeof value.value !== "string" || typeof value.title !== "string") return false
+  return value.description === undefined || typeof value.description === "string"
+}
+
+export function isDesktopReply(value: unknown): value is DesktopReply {
+  if (!isRecord(value)) return false
+  if (!isStatsReply(value.reply)) return false
+  if (!Array.isArray(value.rows) || !value.rows.every(isStatusRow)) return false
+  if (!Array.isArray(value.sidebar) || !value.sidebar.every(isSidebarLine)) return false
+  if (!Array.isArray(value.sections) || !value.sections.every(isPanelSection)) return false
+  if (!Array.isArray(value.profiles) || !value.profiles.every(isStatusChoice)) return false
+  if (!Array.isArray(value.purges) || !value.purges.every(isStatusChoice)) return false
+  return typeof value.sidebarEnabled === "boolean" && typeof value.updateCheck === "boolean"
+}
+
+export function isUpdateRequest(value: unknown): value is UpdateRequest {
+  return isRecord(value) && isCount(value.checkedAt) && typeof value.notified === "string"
+}
+
+export function isUpdateReply(value: unknown): value is UpdateReply {
+  if (!isRecord(value) || typeof value.due !== "boolean" || !isCount(value.checkedAt)) return false
+  for (const key of ["latest", "announce", "message"] as const) {
+    if (value[key] !== undefined && typeof value[key] !== "string") return false
+  }
+  return true
+}
+
 function schema<T>(name: string, accept: (value: unknown) => value is T): StatusSchema<T> {
   return {
     "~standard": {
@@ -394,6 +535,12 @@ export const noticeRequestSchema = schema("notice input", isNoticeRequest)
 export const noticeReplySchema = schema("notice output", isNoticeReply)
 export const profileRequestSchema = schema("profile input", isProfileRequest)
 export const profileReplySchema = schema("profile output", isProfileReply)
+export const resumeRequestSchema = schema("resume input", isResumeRequest)
+export const resumeReplySchema = schema("resume output", isResumeReply)
+export const desktopRequestSchema = schema("desktop input", isDesktopRequest)
+export const desktopReplySchema = schema("desktop output", isDesktopReply)
+export const updateRequestSchema = schema("update input", isUpdateRequest)
+export const updateReplySchema = schema("update output", isUpdateReply)
 
 /**
  * The portable definition. The id is the plugin's: the host routes
@@ -407,6 +554,9 @@ export const STATUS_RPC = {
     purge: { input: purgeRequestSchema, output: purgeReplySchema },
     notice: { input: noticeRequestSchema, output: noticeReplySchema },
     profile: { input: profileRequestSchema, output: profileReplySchema },
+    resume: { input: resumeRequestSchema, output: resumeReplySchema },
+    desktop: { input: desktopRequestSchema, output: desktopReplySchema },
+    update: { input: updateRequestSchema, output: updateReplySchema },
   },
   events: {},
 } as const
@@ -608,6 +758,49 @@ export function statusRows(reply: StatsReply): StatusRow[] {
     ...(turns === 0 ? { disabled: true } : {}),
   })
   return rows
+}
+
+/**
+ * The picker's rows: auto, the base, then every named profile with its
+ * overrides. Shared by the TUI picker and the Desktop GUI over RPC.
+ *
+ * `auto` says what it resolves to right now, because the word alone does not
+ * tell a user whether a model mapping or the default profile is in force.
+ */
+export function profileChoices(config: ResolvedConfig, reply: StatsReply | undefined): StatusChoice[] {
+  const autoNow = reply?.profile
+  const options: StatusChoice[] = [
+    {
+      title: "auto",
+      value: "auto",
+      description:
+        autoNow === undefined || autoNow.source === "pin"
+          ? "follow the model mapping, then the default profile"
+          : `follow the model · now ${choiceLabel(autoNow)}`,
+    },
+    {
+      title: "base",
+      value: "base",
+      description: "the plain config, with none of a profile's overrides",
+    },
+  ]
+  for (const name of profileNames(config)) {
+    options.push({ title: name, value: name, description: profileSummary(config, name) })
+  }
+  return options
+}
+
+/** The turns a purge picker may offer: pending first, then the archive. */
+export function purgeChoices(reply: StatsReply): StatusChoice[] {
+  const row = (place: "pending" | "archive", turn: StatusTurn): StatusChoice => ({
+    title: turnLabel(turn.gist),
+    value: turn.id,
+    description: `${place} · ${turn.id}${turn.raw ? " · gist + raw" : " · gist only"}`,
+  })
+  return [
+    ...reply.pending.map((turn) => row("pending", turn)),
+    ...reply.archive.map((turn) => row("archive", turn)),
+  ]
 }
 
 // ---------------------------------------------------------------------------

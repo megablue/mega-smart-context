@@ -197,6 +197,17 @@ If the slot API or the JSX runtime is missing the dialog still works, and its `s
 
 The footer offers `[refresh] [resume] [dialog] [close]`. Purge and retire ask first, write through the same RPC, then refresh the shared mirror. It is independent of `sidebar`: the block's setting only skips the block's own claim. A host without the panel API reports `panel: unavailable` in the dialog.
 
+## The Desktop GUI
+
+The OpenCode Desktop app gets its own GUI part from the same package: `package.json` exports `./gui-experimental` -> `gui/plugin.toml`, and Desktop loads that GUI part from the server plugin it runs, so `npm run plugin:install` copies `gui/` alongside the server and TUI halves.
+
+- **Context status** command (`status`) opens the status dialog: memory and working budgets, profile, pending/archive counts, then Switch profile…, Resume, Purge a turn…, Open panel and Refresh. Resume and purge ask first.
+- **Context panel** command (`panel`) opens the Context side panel with the full record: budgets, history, pending and archived turns with purge actions, pinned notices with retire actions, and undo state.
+- **Composer pill** (`Context 18k/124k`) sits above the composer and opens the sidebar block's mirror plus the same actions. Setting `sidebar: false` hides it.
+- **Update toast** checks once a day through the server half and announces a newer version once.
+
+The GUI part is CommonJS loaded by Desktop; every number comes over the plugin RPC (`desktop`, `resume`, `update`) into a small per-session mirror (15 s freshness, at most 32 sessions), and render callbacks only read that mirror - they never start a request. The first time Desktop runs the plugin it asks to trust it and lists its one capability, `server-write`; approve it in Settings > Extensions > Plugins if the surfaces do not appear.
+
 ## Installer
 
 `scripts/install.ts` copies the shippable set (`package.json`'s `files[]` plus `package.json`) into:

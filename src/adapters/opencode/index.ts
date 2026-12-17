@@ -28,7 +28,24 @@ import { directoryOf, runContextTransform } from "./context.ts"
 import { createRefSources } from "./refsources.ts"
 import { createProjectResolver } from "./project.ts"
 import { SessionStore, sameDirectory, StoreConflictError } from "../../core/state.ts"
-import { STATUS_RPC, statsOf, type NoticeRequest, type ProfileRequest, type PurgeRequest, type StatsRequest } from "../../core/status.ts"
+import {
+  STATUS_RPC,
+  panelSections,
+  profileChoices,
+  purgeChoices,
+  sidebarLines,
+  statsOf,
+  statusRows,
+  type DesktopRequest,
+  type NoticeRequest,
+  type ProfileRequest,
+  type PurgeRequest,
+  type ResumeRequest,
+  type StatsRequest,
+  type UpdateRequest,
+} from "../../core/status.ts"
+import { UPDATE_MANIFEST_URL, announceVersion, dueForCheck, parseManifestVersion, updateMessage } from "../../core/update.ts"
+import { RESUMED_TEXT } from "../../core/view.ts"
 import { toolSummaryOf } from "../../core/tool-usage.ts"
 import { retirePinned } from "../../core/notices.ts"
 import { choiceLabel, chooseProfile, profileNames } from "../../core/profiles.ts"
@@ -238,22 +255,62 @@ export async function setup(ctx: PluginContext): Promise<() => Promise<void>> {
   // definition, still gets every other surface; only the TUI reports the gap.
   if (ctx.rpc !== undefined) {
     try {
+      const statsFor = async (sessionID: string) => {
+          // Fresh on purpose: the host can load this half more than once, and a
+          // cached copy from another instance made the block paint a number that
+          // stopped being true hours earlier. One KV read per pull is cheap.
+          const record = await store.load(sessionID, { fresh: true })
+          const reply = statsOf(record, config, version, Date.now())
+          try {
+            const key = await project.keyFor(sessionID)
+            const projectRecord = await project.store.load(key, { fresh: true })
+            return { ...reply, toolUsage: toolSummaryOf(projectRecord, record.offeredTools ?? [], Date.now()) }
+          } catch (error) {
+            warn("tool usage summary failed: " + messageOf(error))
+            return reply
+          }
+      }
       registrations.push(
         await ctx.rpc.register(STATUS_RPC, {
-          stats: async (input: StatsRequest) => {
-            // Fresh on purpose: the host can load this half more than once, and a
-            // cached copy from another instance made the block paint a number that
-            // stopped being true hours earlier. One KV read per pull is cheap.
-            const record = await store.load(input.sessionID, { fresh: true })
-            const reply = statsOf(record, config, version, Date.now())
+          stats: async (input: StatsRequest) => statsFor(input.sessionID),
+          resume: async (input: ResumeRequest) => {
             try {
-              const key = await project.keyFor(input.sessionID)
-              const projectRecord = await project.store.load(key, { fresh: true })
-              return { ...reply, toolUsage: toolSummaryOf(projectRecord, record.offeredTools ?? [], Date.now()) }
+              await ctx.session.synthetic({ sessionID: input.sessionID, text: RESUMED_TEXT, resume: true })
+              return { ok: true, text: "resumed: one turn with no user message" }
             } catch (error) {
-              warn("tool usage summary failed: " + messageOf(error))
-              return reply
+              return { ok: false, text: "resume failed: " + messageOf(error) }
             }
+          },
+          desktop: async (input: DesktopRequest) => {
+            const reply = await statsFor(input.sessionID)
+            return {
+              reply,
+              rows: statusRows(reply),
+              sidebar: sidebarLines(reply),
+              sections: panelSections(reply),
+              profiles: profileChoices(config, reply),
+              purges: purgeChoices(reply),
+              sidebarEnabled: config.sidebar,
+              updateCheck: config.updateCheck,
+            }
+          },
+          update: async (input: UpdateRequest) => {
+            const now = Date.now()
+            if (!config.updateCheck || !dueForCheck(input.checkedAt, now)) {
+              return { due: false, checkedAt: input.checkedAt }
+            }
+            let latest: string | undefined
+            try {
+              // No `cache: "no-store"`: the host's fetch typing has no RequestInit.cache.
+              const response = await fetch(UPDATE_MANIFEST_URL, { signal: AbortSignal.timeout(4_000) })
+              if (response.ok) latest = parseManifestVersion(await response.text())
+            } catch {
+              // A dead network is not news: the attempt is stamped and retried tomorrow.
+            }
+            const base = { due: true, checkedAt: now, ...(latest === undefined ? {} : { latest }) }
+            const announce = announceVersion(version, latest, input.notified)
+            if (announce === undefined || version === undefined) return base
+            return { ...base, announce, message: updateMessage(version, announce) }
           },
           purge: async (input: PurgeRequest) => {
             try {

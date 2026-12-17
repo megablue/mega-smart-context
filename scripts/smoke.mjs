@@ -17,8 +17,10 @@
  */
 
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 
 import { TextAttributes } from "@opentui/core"
@@ -74,11 +76,13 @@ import {
   STATUS_BAR_WIDTH,
   STATUS_RPC,
   ageLabel,
+  isDesktopReply,
   isNoticeRequest,
   isProfileRequest,
   isPurgeRequest,
   isStatsReply,
   isStatsRequest,
+  isUpdateReply,
   noticeRequestSchema,
   panelSections,
   panelText,
@@ -117,6 +121,7 @@ import { createCommandSource, createGortexSource, gortexSelector } from "../src/
 import { modelWindowOf } from "../src/adapters/opencode/context.ts"
 import { TOOL_DESCRIPTION, createSmartContextTool } from "../src/adapters/opencode/tool.ts"
 import { readPluginVersion } from "../src/adapters/opencode/version.ts"
+import { readGuiVersion } from "./version.mjs"
 import {
   CHECK_INTERVAL_MS,
   announceVersion,
@@ -3229,8 +3234,8 @@ ok(
 )
 ok(
   STATUS_RPC.id === "mega-smart-context" &&
-    Object.keys(STATUS_RPC.methods).sort().join(",") === "notice,profile,purge,stats",
-  "both halves share one RPC id and four methods",
+    Object.keys(STATUS_RPC.methods).sort().join(",") === "desktop,notice,profile,purge,resume,stats,update",
+  "both halves share one RPC id and seven methods",
 )
 const quarterBar = statusBarParts(15_000, 20_000)
 ok(
@@ -4325,6 +4330,64 @@ ok(
 )
 const rpcMissing = await statusRpc.handlers.purge({ sessionID: "s-rpc", turn: "nope" })
 ok(rpcMissing.ok === false && rpcMissing.text === "no turn nope", "the RPC reports a turn that is not there")
+const rpcResume = await statusRpc.handlers.resume({ sessionID: "s-rpc" })
+ok(
+  rpcResume.ok === true &&
+    rpcHost.synthetics.some((entry) => entry.sessionID === "s-rpc" && entry.text === RESUMED_TEXT && entry.resume === true),
+  "the RPC resume sends the synthetic cue with resume:true",
+)
+const rpcDeskSeed = blankRecord()
+rpcDeskSeed.pending = [{ id: "msg_d", gist: "pending desktop turn", chars: 12, messages: [], createdAt: 2, age: 0 }]
+await rpcHost.storage.set("session/s-desk", rpcDeskSeed)
+const rpcDesktop = await statusRpc.handlers.desktop({ sessionID: "s-desk" })
+ok(
+  isDesktopReply(rpcDesktop) &&
+    rpcDesktop.reply.pending[0].id === "msg_d" &&
+    rpcDesktop.purges.some((choice) => choice.value === "msg_d") &&
+    rpcDesktop.profiles.some((choice) => choice.value === "auto") &&
+    rpcDesktop.profiles.some((choice) => choice.value === "base") &&
+    rpcDesktop.rows.length > 0 &&
+    rpcDesktop.sidebar.length > 0 &&
+    rpcDesktop.sections.length > 0 &&
+    typeof rpcDesktop.sidebarEnabled === "boolean" &&
+    typeof rpcDesktop.updateCheck === "boolean",
+  "the desktop RPC carries rows, sidebar, sections, profiles, purges and flags",
+)
+const savedUpdateFetch = globalThis.fetch
+let updateFetchCount = 0
+globalThis.fetch = async () => {
+  updateFetchCount += 1
+  return new Response(JSON.stringify({ version: "9.9.9" }), { status: 200 })
+}
+try {
+  const rpcUpdate = await statusRpc.handlers.update({ checkedAt: 0, notified: "" })
+  ok(
+    rpcUpdate.due === true &&
+      rpcUpdate.checkedAt > 0 &&
+      rpcUpdate.latest === "9.9.9" &&
+      rpcUpdate.announce === "9.9.9" &&
+      rpcUpdate.message.includes("9.9.9 is available") &&
+      isUpdateReply(rpcUpdate),
+    "the update RPC fetches the manifest once due and announces a newer version",
+  )
+  const quiet = await statusRpc.handlers.update({ checkedAt: Date.now(), notified: "" })
+  ok(quiet.due === false && updateFetchCount === 1, "the update RPC is silent inside the daily window")
+  const seen = await statusRpc.handlers.update({ checkedAt: 0, notified: "9.9.9" })
+  ok(seen.due === true && seen.announce === undefined, "an already announced version is not announced again")
+} finally {
+  globalThis.fetch = savedUpdateFetch
+}
+const noUpdateHost = makeHost({ updateCheck: false })
+const disposeNoUpdate = await plugin.setup(noUpdateHost.ctx)
+ok(
+  (await noUpdateHost.rpcs[0].handlers.update({ checkedAt: 0, notified: "" })).due === false,
+  "updateCheck:false stops the update RPC from fetching",
+)
+await disposeNoUpdate()
+ok(
+  readGuiVersion(root) === JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version,
+  "gui/plugin.toml carries the package version",
+)
 await disposeRpc()
 
 // `/context purge` and the tool share purgeWithUndo, so the command's purge is
@@ -4813,5 +4876,375 @@ const noteCueAfterTail = noteCueAfter.messages[noteCueAfter.messages.length - 1]
 ok(!noteCueAfterTail.includes("no accepted patch"), "an accepted patch clears the capture cue")
 ok(POLICY.includes("Capture at the moment it happens"), "the policy asks for capture at the moment")
 
+function makeGuiHost(host, options = {}) {
+  const seen = {
+    rpc: [],
+    dialogs: [],
+    panels: [],
+    pills: [],
+    commands: [],
+    opened: [],
+    alerts: [],
+    selects: [],
+    toasts: [],
+    panelsOpened: [],
+    store: {},
+    idle: [],
+  }
+  const signal = () => {
+    let version = 0
+    const listeners = []
+    return {
+      Fire() {
+        version += 1
+        for (const callback of [...listeners]) callback()
+      },
+      Version() {
+        return version
+      },
+      Connect(callback) {
+        listeners.push(callback)
+        return { Disconnect() {} }
+      },
+    }
+  }
+  const answers = { select: [...(options.selectAnswers ?? [])], confirm: options.confirmAnswer ?? true }
+  const routed = options.routed === undefined ? { id: "ses_gui" } : options.routed
+  const services = {
+    Server: {
+      async RpcAsync(rpcId, method, input) {
+        seen.rpc.push({ rpcId, method, input })
+        if (typeof options.rpcOverride === "function") {
+          const override = await options.rpcOverride(method, input)
+          if (override !== undefined) return override
+        }
+        const handler = host.rpcs[0].handlers[method]
+        if (typeof handler !== "function") return { ok: false, status: 404, error: "no handler " + method, text: "" }
+        try {
+          return { ok: true, status: 200, json: await handler(input), text: "" }
+        } catch (error) {
+          return { ok: false, status: 500, error: String(error), text: "" }
+        }
+      },
+      OnEvent() {
+        return {
+          Connect(callback) {
+            seen.idle.push(callback)
+            return { Disconnect() {} }
+          },
+        }
+      },
+    },
+    Sessions: { Routed: () => routed, RoutedChanged: signal() },
+    Dialog: {
+      Open(id, data) {
+        seen.opened.push({ id, data })
+      },
+      async SelectAsync(opts) {
+        seen.selects.push(opts)
+        return answers.select.length > 0 ? answers.select.shift() : null
+      },
+      async ConfirmAsync(opts) {
+        seen.confirms = [...(seen.confirms ?? []), opts]
+        return answers.confirm
+      },
+      async AlertAsync(opts) {
+        seen.alerts.push(opts)
+      },
+    },
+    Toast: {
+      Show(spec) {
+        seen.toasts.push(spec)
+        return { Dismiss() {}, Update() {} }
+      },
+    },
+    Store: {
+      Value(name, initial) {
+        let value = structuredClone(initial)
+        return {
+          Get: () => value,
+          Set: (next) => {
+            value = next
+            seen.store[name] = next
+          },
+        }
+      },
+    },
+    Layout: {
+      OpenPanel(id) {
+        seen.panelsOpened.push(id)
+      },
+    },
+  }
+    // The Desktop host parses each contribution spec into a typed struct and
+  // rejects a wrong field type at registration ("CommandSpec: invalid type:
+  // sequence, expected a string"). Mirror the fields the GUI half passes, so
+  // a spec the window would refuse fails the smoke run at the same place.
+  const expectField = (kind, spec, field, check, expected) => {
+    if (spec[field] !== undefined && !check(spec[field])) {
+      throw new Error(kind + ": invalid type for " + field + ", expected " + expected)
+    }
+  }
+  const isString = (value) => typeof value === "string"
+  const isBoolean = (value) => typeof value === "boolean"
+  const isNumber = (value) => typeof value === "number" && Number.isFinite(value)
+  const isFunction = (value) => typeof value === "function"
+  const checkGuiSpec = (kind, spec) => {
+    expectField(kind, spec, "id", isString, "a string")
+    expectField(kind, spec, "title", isString, "a string")
+    expectField(kind, spec, "description", isString, "a string")
+    expectField(kind, spec, "order", isNumber, "a number")
+    if (kind === "CommandSpec") {
+      expectField(kind, spec, "keywords", isString, "a string")
+      expectField(kind, spec, "group", isString, "a string")
+      expectField(kind, spec, "requiresSession", isBoolean, "a boolean")
+      expectField(kind, spec, "run", isFunction, "a function")
+    }
+    if (kind === "PanelSpec") {
+      expectField(kind, spec, "render", isFunction, "a function")
+      expectField(kind, spec, "onFocus", isFunction, "a function")
+    }
+    if (kind === "ComposerPillSpec") {
+      expectField(kind, spec, "show", isFunction, "a function")
+      expectField(kind, spec, "renderMenu", isFunction, "a function")
+    }
+    if (kind === "DialogSpec") {
+      expectField(kind, spec, "size", isString, "a string")
+      expectField(kind, spec, "render", isFunction, "a function")
+    }
+  }
+  const add = (kind, list) => (spec) => {
+    checkGuiSpec(kind, spec)
+    list.push(spec)
+    return { dispose() {} }
+  }
+  const ctx = {
+    options: {},
+    GetService: (name) => services[name],
+    CreateSignal: signal,
+    AddDialog: add("DialogSpec", seen.dialogs),
+    AddPanel: add("PanelSpec", seen.panels),
+    AddComposerPill: add("ComposerPillSpec", seen.pills),
+    AddCommand: add("CommandSpec", seen.commands),
+  }
+  const view = {
+    dark: true,
+    reducedMotion: false,
+    Memo: (key, version, build) => build(),
+    Handler: (callback) => callback,
+  }
+  return { seen, ctx, view, answers }
+}
+
+function textsOf(node) {
+  if (!node) return []
+  if (node.type === "text") return [String(node.content)]
+  if (node.type === "button") return [String(node.props.text)]
+  return (node.children || []).flatMap(textsOf)
+}
+
+function findButton(node, label) {
+  if (!node) return undefined
+  if (node.type === "button" && node.props.text === label) return node
+  for (const child of node.children || []) {
+    const hit = findButton(child, label)
+    if (hit) return hit
+  }
+  return undefined
+}
+
+const guiTemp = mkdtempSync(join(tmpdir(), "megasc-gui-"))
+try {
+  const guiDst = join(guiTemp, "gui")
+  mkdirSync(guiDst, { recursive: true })
+  for (const name of ["init.js", "format.js", "state.js"]) {
+    writeFileSync(join(guiDst, name), readFileSync(join(root, "gui", name)))
+  }
+  mkdirSync(join(guiTemp, "node_modules", "@opencode", "plugin"), { recursive: true })
+  mkdirSync(join(guiTemp, "node_modules", "@opencode", "ui"), { recursive: true })
+  writeFileSync(
+    join(guiTemp, "node_modules", "@opencode", "plugin", "index.js"),
+    "exports.defineWindow = (setup) => ({ setup })\n",
+  )
+  writeFileSync(
+    join(guiTemp, "node_modules", "@opencode", "ui", "index.js"),
+    [
+      'exports.text = (content, props) => ({ type: "text", content, props: props || {} })',
+      'exports.row = (props, children) => ({ type: "row", props: props || {}, children: children || [] })',
+      'exports.col = (props, children) => ({ type: "col", props: props || {}, children: children || [] })',
+      'exports.button = (props) => ({ type: "button", props: props || {} })',
+      'exports.divider = (props) => ({ type: "divider", props: props || {} })',
+    ].join("\n"),
+  )
+  const guiRequire = createRequire(import.meta.url)
+  const guiState = guiRequire(join(guiDst, "state.js"))
+  ok(
+    guiState.idleSessionID({ type: "session.idle", data: { sessionID: "s" } }) === "s" &&
+      guiState.idleSessionID({}) === undefined &&
+      guiState.routedSessionID({ id: "r" }) === "r" &&
+      guiState.routedSessionID(undefined) === undefined,
+    "the GUI state helpers read the idle event and the routed session",
+  )
+  let clock = 1000
+  const pendingPulls = []
+  const mirror = guiState.createMirror({
+    now: () => clock,
+    staleMs: 100,
+    maxSessions: 2,
+    fetchView: (sessionID) => new Promise((resolve, reject) => pendingPulls.push({ sessionID, resolve, reject })),
+    onChange: () => {},
+  })
+  const pullOne = mirror.refresh("a")
+  const pullTwo = mirror.refresh("a")
+  ok(pullOne === pullTwo, "an in-flight pull is joined, not duplicated")
+  await new Promise((done) => setTimeout(done, 0))
+  ok(pendingPulls.length === 1, "a joined pull starts one fetch")
+  pendingPulls.shift().resolve({ n: 1 })
+  ok((await pullOne) === true && mirror.get("a").data.n === 1, "a successful pull lands in the mirror")
+  ok((await mirror.refresh("a")) === true && pendingPulls.length === 0, "a fresh snapshot is reused inside the TTL")
+  clock = 1200
+  const stalePull = mirror.refresh("a")
+  await new Promise((done) => setTimeout(done, 0))
+  pendingPulls.shift().reject(new Error("down"))
+  ok((await stalePull) === false && mirror.get("a").data.n === 1, "a failed pull keeps the old snapshot")
+  mirror.put("b", { n: 2 })
+  mirror.put("c", { n: 3 })
+  ok(
+    mirror.size() === 2 && mirror.get("a") === undefined && mirror.get("c").data.n === 3,
+    "the mirror keeps at most maxSessions, dropping the oldest",
+  )
+
+  const guiServerHost = makeHost({ updateCheck: true })
+  const disposeGuiServer = await plugin.setup(guiServerHost.ctx)
+  const guiSeed = blankRecord()
+  guiSeed.pending = [{ id: "msg_p", gist: "a pending turn for the GUI", chars: 10, messages: [], createdAt: 2, age: 0 }]
+  await guiServerHost.storage.set("session/ses_gui", guiSeed)
+  let guiFetchCount = 0
+  const savedGuiFetch = globalThis.fetch
+  globalThis.fetch = async () => {
+    guiFetchCount += 1
+    return new Response(JSON.stringify({ version: "9.9.9" }), { status: 200 })
+  }
+  try {
+    const guiPlugin = guiRequire(join(guiDst, "init.js"))
+    const guiHost = makeGuiHost(guiServerHost, { selectAnswers: ["auto", "msg_p"], confirmAnswer: true })
+    await guiPlugin.setup(guiHost.ctx)
+    await settle(() => guiHost.seen.rpc.some((call) => call.method === "desktop"))
+    await settle(() => guiHost.seen.store.update !== undefined)
+    const seen = guiHost.seen
+    ok(
+      seen.dialogs.length === 1 &&
+        seen.dialogs[0].id === "status" &&
+        seen.panels.length === 1 &&
+        seen.panels[0].id === "context" &&
+        seen.pills.length === 1 &&
+        seen.pills[0].id === "status" &&
+        seen.commands.length === 2 &&
+        seen.commands.some((item) => item.id === "status") &&
+        seen.commands.some((item) => item.id === "panel"),
+      "the GUI half registers its dialog, panel, composer pill and two commands",
+    )
+    ok(
+      seen.commands.every((item) => typeof item.keywords === "string" && item.keywords.length > 0),
+      "the GUI commands carry keywords as the space-separated string CommandSpec expects",
+    )
+    const firstDesktop = seen.rpc.find((call) => call.method === "desktop")
+    ok(
+      firstDesktop !== undefined &&
+        firstDesktop.rpcId === "mega-smart-context" &&
+        firstDesktop.input.sessionID === "ses_gui",
+      "the GUI pulls the routed session's view over the plugin RPC",
+    )
+    ok(
+      seen.toasts.some(
+        (toast) =>
+          toast.title === "Mega Smart Context update" &&
+          typeof toast.description === "string" &&
+          toast.description.includes("9.9.9 is available"),
+      ),
+      "the GUI toasts once for a newer version",
+    )
+    ok(
+      seen.store.update !== undefined &&
+        seen.store.update.notified === "9.9.9" &&
+        seen.store.update.checkedAt > 0,
+      "the GUI records what the update check said",
+    )
+    const pill = seen.pills[0]
+    const pillView = pill.show({ sessionId: "ses_gui", directory: root })
+    ok(
+      pillView !== null && pillView.label.startsWith("Context ") && pillView.label.includes("/"),
+      "the composer pill shows the mirrored pool usage",
+    )
+    ok(
+      pill.show({ sessionId: "ses_unknown", directory: root }).label === "Context",
+      "the pill falls back to its bare label before the first pull",
+    )
+    const view = guiHost.view
+    const rpcBeforeRender = seen.rpc.length
+    const panelNode = seen.panels[0].render(view, { sessionId: "ses_gui" })
+    const dialogNode = seen.dialogs[0].render(view, { data: { sessionID: "ses_gui" } })
+    const menuNode = pill.renderMenu(view, { sessionId: "ses_gui", directory: root })
+    ok(seen.rpc.length === rpcBeforeRender, "rendering the GUI surfaces starts no RPC")
+    ok(
+      textsOf(panelNode).some((text) => text.includes("Budget")) &&
+        textsOf(panelNode).some((text) => text.includes("msg_p")) &&
+        textsOf(dialogNode).some((text) => text.includes("Switch profile…")) &&
+        textsOf(menuNode).some((text) => text.includes("Status…")),
+      "the panel, status dialog and pill menu render server data and actions",
+    )
+    await findButton(dialogNode, "Switch profile…").props.onPress()
+    const profileCall = seen.rpc.find((call) => call.method === "profile")
+    ok(
+      profileCall !== undefined &&
+        profileCall.input.sessionID === "ses_gui" &&
+        profileCall.input.mode === "auto" &&
+        seen.selects.some((select) => select.options.some((option) => option.value === "auto")),
+      "the profile action selects and sends the chosen pin over RPC",
+    )
+    await findButton(panelNode, "Resume").props.onPress()
+    ok(
+      guiServerHost.synthetics.some(
+        (entry) => entry.sessionID === "ses_gui" && entry.text === RESUMED_TEXT && entry.resume === true,
+      ),
+      "the GUI resume action confirms and sends the synthetic cue through the RPC",
+    )
+    await findButton(dialogNode, "Purge a turn…").props.onPress()
+    const purgedRecord = await guiServerHost.storage.get("session/ses_gui")
+    ok(
+      purgedRecord.pending.length === 0 && seen.toasts.some((toast) => toast.description === "purged msg_p"),
+      "the GUI purge removes the turn and toasts the result",
+    )
+    await seen.commands.find((item) => item.id === "panel").run()
+    ok(seen.panelsOpened.includes("context"), "the Context panel command opens the panel")
+    const updateToastsBefore = seen.toasts.filter((toast) => toast.title === "Mega Smart Context update").length
+    seen.idle[0]({ type: "session.idle", data: { sessionID: "ses_gui" } })
+    await settle(() => seen.rpc.filter((call) => call.method === "update").length >= 2)
+    await new Promise((done) => setTimeout(done, 30))
+    ok(
+      updateToastsBefore === 1 &&
+        seen.toasts.filter((toast) => toast.title === "Mega Smart Context update").length === 1,
+      "a second update check inside the daily window does not toast again",
+    )
+    const errHost = makeGuiHost(guiServerHost, {
+      routed: { id: "ses_err" },
+      rpcOverride: async (method) =>
+        method === "desktop" ? { ok: false, status: 500, error: "boom", text: "" } : undefined,
+    })
+    await guiPlugin.setup(errHost.ctx)
+    await errHost.seen.commands.find((item) => item.id === "status").run()
+    ok(
+      errHost.seen.alerts.some((alert) => typeof alert.body === "string" && alert.body.includes("did not answer")) &&
+        errHost.seen.opened.length === 0,
+      "a failing server RPC is reported and does not open the dialog",
+    )
+    ok(guiFetchCount >= 1, "the GUI update check asked the server half, not the network directly")
+  } finally {
+    globalThis.fetch = savedGuiFetch
+  }
+  await disposeGuiServer()
+} finally {
+  rmSync(guiTemp, { recursive: true, force: true })
+}
 await dispose()
 console.log(`smoke: ${passed} assertions passed`)

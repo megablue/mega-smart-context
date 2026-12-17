@@ -93,7 +93,32 @@ export function writeVersion(root, version) {
     // A tree without a lockfile stamps only the manifest.
   }
 
+  // The Desktop GUI part carries the same number: its manifest is read by the
+  // app before the server half ever runs, so a stale one is visible there.
+  const guiManifestPath = join(root, "gui", "plugin.toml")
+  try {
+    const toml = readFileSync(guiManifestPath, "utf8")
+    const stamped = toml.replace(/^version\s*=\s*"[^"]*"/m, `version = "${version}"`)
+    if (stamped !== toml) {
+      writeFileSync(guiManifestPath, stamped, "utf8")
+      changed.push("gui/plugin.toml")
+    }
+  } catch {
+    // A package without a GUI part stamps only its manifests.
+  }
+
   return changed
+}
+
+/** The version line in gui/plugin.toml, or undefined when the part is absent. */
+export function readGuiVersion(root) {
+  try {
+    const toml = readFileSync(join(root, "gui", "plugin.toml"), "utf8")
+    const match = toml.match(/^version\s*=\s*"([^"]*)"/m)
+    return match === null ? undefined : match[1]
+  } catch {
+    return undefined
+  }
 }
 
 export function run(argv, root) {
@@ -110,6 +135,11 @@ export function run(argv, root) {
     const actual = readManifest(root).version
     if (actual !== version) {
       process.stderr.write(`version: package.json is ${actual}, expected ${version} (run: node scripts/version.mjs --write)\n`)
+      return 1
+    }
+    const guiVersion = readGuiVersion(root)
+    if (guiVersion !== undefined && guiVersion !== actual) {
+      process.stderr.write(`version: gui/plugin.toml is ${guiVersion}, expected ${actual} (run: node scripts/version.mjs --write)\n`)
       return 1
     }
     process.stdout.write(`version ${version} is current\n`)

@@ -34,12 +34,12 @@ import {
   PURGE_ACTION,
   RESUME_ACTION,
   STATUS_RPC,
+  profileChoices,
+  purgeChoices,
   statusRows,
-  turnLabel,
   type StatusRow,
   type StatsReply,
 } from "./src/core/status.ts"
-import { choiceLabel, profileNames, profileSummary } from "./src/core/profiles.ts"
 import { sidebarRefreshOf } from "./src/tui/status-store.ts"
 import { bindLocation } from "./src/tui/context.ts"
 import type {
@@ -197,15 +197,7 @@ async function resume(context: TuiContext, sessionID: string, after?: () => void
 
 /** The purge list: pending first, then the archive, each row naming the turn id. */
 function purgeOptions(reply: StatsReply): SelectOption<string>[] {
-  const row = (place: "pending" | "archive", turn: StatsReply["pending"][number]): SelectOption<string> => ({
-    title: turnLabel(turn.gist),
-    value: turn.id,
-    description: `${place} · ${turn.id}${turn.raw ? " · gist + raw" : " · gist only"}`,
-  })
-  return [
-    ...reply.pending.map((turn) => row("pending", turn)),
-    ...reply.archive.map((turn) => row("archive", turn)),
-  ]
+  return purgeChoices(reply)
 }
 
 /**
@@ -315,26 +307,7 @@ async function openPurge(
  * tell a user whether a model mapping or the default profile is in force.
  */
 function profileOptions(config: ResolvedConfig, reply: StatsReply | undefined): SelectOption<string>[] {
-  const autoNow = reply?.profile
-  const options: SelectOption<string>[] = [
-    {
-      title: "auto",
-      value: "auto",
-      description:
-        autoNow === undefined || autoNow.source === "pin"
-          ? "follow the model mapping, then the default profile"
-          : `follow the model · now ${choiceLabel(autoNow)}`,
-    },
-    {
-      title: "base",
-      value: "base",
-      description: "the plain config, with none of a profile's overrides",
-    },
-  ]
-  for (const name of profileNames(config)) {
-    options.push({ title: name, value: name, description: profileSummary(config, name) })
-  }
-  return options
+  return profileChoices(config, reply)
 }
 
 /**

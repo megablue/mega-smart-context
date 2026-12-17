@@ -3,7 +3,9 @@
  *
  * The host discovers a plugin by looking for `<root>/server(.ts|.js)` inside its plugin
  * directories. Project scope reads `<project>/.opencode/plugin/<name>`; user scope reads
- * `~/.config/opencode/plugins/<name>`. Nothing else is required: no global config entry,
+ * `~/.config/opencode/plugins/<name>`. The copied set includes `gui/`, the Desktop GUI part
+ * that OpenCode Desktop loads from this server plugin via the package's `./gui-experimental`
+ * export (`gui/plugin.toml`). Nothing else is required: no global config entry,
  * no build step, no dependency to install — the package has no runtime dependencies, so
  * a copy needs no `node_modules`, and the host loads the TypeScript source directly. That
  * is the whole reason this file is a hand-written script rather than a package-manager

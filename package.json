@@ -1,6 +1,6 @@
 {
   "name": "mega-smart-context",
-  "version": "0.3.53",
+  "version": "0.3.54",
   "megaSmartContext": {
     "countBase": 69
   },
@@ -12,11 +12,13 @@
     ".": "./server.ts",
     "./server": "./server.ts",
     "./tui": "./tui.ts",
+    "./gui-experimental": "./gui/plugin.toml",
     "./package.json": "./package.json"
   },
   "files": [
     "server.ts",
     "tui.ts",
+    "gui",
     "src",
     "scripts",
     "options.json",
