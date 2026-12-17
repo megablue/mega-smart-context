@@ -181,7 +181,7 @@ module.exports = plugin.defineWindow((ctx) => {
     let choice
     try {
       choice = await dialog.SelectAsync({
-        title: "Context profile",
+        title: "Smart Context profile",
         body: "This session only. Auto follows the model mapping; base is the plain config.",
         placeholder: "auto, base, or a profile name",
         options: choices.map((row) => ({
@@ -311,13 +311,13 @@ module.exports = plugin.defineWindow((ctx) => {
   function buildStatusDialog(view, sessionID) {
     const held = mirror.get(sessionID)
     if (held === undefined) {
-      return ui.col({ gap: 10, w: "full" }, [
+      return ui.col({ gap: 10, w: "full", pad: 16 }, [
         format.empty("waiting for the first pass"),
         format.buttonRow(view, [{ text: "Refresh", variant: "ghost", run: () => refreshNow(sessionID) }]),
       ])
     }
     const data = held.data
-    return ui.col({ gap: 12, w: "full" }, [
+    return ui.col({ gap: 12, w: "full", pad: 16 }, [
       format.renderStatusRows(view, data.rows),
       format.buttonRow(view, [
         { text: "Switch profile…", run: () => chooseProfile(sessionID) },
@@ -332,13 +332,13 @@ module.exports = plugin.defineWindow((ctx) => {
   function buildPanel(view, sessionID) {
     const held = mirror.get(sessionID)
     if (held === undefined) {
-      return ui.col({ gap: 10, w: "full" }, [
+      return ui.col({ gap: 10, w: "full", pad: 16 }, [
         format.empty("waiting for the first pass"),
         format.buttonRow(view, [{ text: "Refresh", variant: "ghost", run: () => refreshNow(sessionID) }]),
       ])
     }
     const data = held.data
-    return ui.col({ gap: 10, w: "full" }, [
+    return ui.col({ gap: 10, w: "full", pad: 16 }, [
       format.renderSections(view, data.sections, (action) => runPanelAction(sessionID, action)),
       format.divider(),
       format.buttonRow(view, [
@@ -385,7 +385,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   ctx.AddPanel({
     id: PANEL_CONTEXT,
-    title: "Context",
+    title: "Smart Context",
     description: "The full context record: budgets, history, turns, notices and undo",
     order: 50,
     render: (view, props) => {
@@ -405,14 +405,14 @@ module.exports = plugin.defineWindow((ctx) => {
       const sessionID = props && typeof props.sessionId === "string" ? props.sessionId : ""
       const held = sessionID.length > 0 ? mirror.get(sessionID) : undefined
       if (held === undefined) {
-        return { label: "Context", title: TITLE + " — waiting for the first pass" }
+        return { label: "Smart Context", title: TITLE + " — waiting for the first pass" }
       }
       if (held.data.sidebarEnabled === false) return null
       const reply = held.data.reply
       const used = reply.memoryTokens + reply.workingTokens
       const cap = reply.memoryCap + reply.workingCap
       return {
-        label: "Context " + formatTokens(used) + "/" + formatTokens(cap),
+        label: "Smart Context " + formatTokens(used) + "/" + formatTokens(cap),
         ...(reply.overBudget === true ? { tone: "warning" } : {}),
         title:
           TITLE +
@@ -435,7 +435,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   ctx.AddCommand({
     id: "status",
-    title: "Context status",
+    title: "Smart Context status",
     description: "memory, working window and archive; resume or purge",
     keywords: "context memory working window archive smart tokens",
     group: "mega-smart-context",
@@ -445,7 +445,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   ctx.AddCommand({
     id: "panel",
-    title: "Context panel",
+    title: "Smart Context panel",
     description: "the full record: budgets, history, turns, notices and undo",
     keywords: "context panel memory archive notices undo",
     group: "mega-smart-context",

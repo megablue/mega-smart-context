@@ -1136,7 +1136,10 @@ function turnRow(turn: StatusTurn, place: "pending" | "archive"): PanelRow {
  * smoke test can pin what the panel says without a TUI; `panel.tsx` only maps
  * spans to colours and rows to click handlers.
  */
-export function panelSections(reply: StatsReply): PanelSection[] {
+export function panelSections(
+  reply: StatsReply,
+  options: { readonly includePending?: boolean } = {},
+): PanelSection[] {
   const widths = meterWidths(reply)
   const budget: PanelRow[] = [
     { spans: poolLine(reply).spans },
@@ -1282,7 +1285,9 @@ export function panelSections(reply: StatsReply): PanelSection[] {
   return [
     { title: "Budget", rows: budget },
     { title: "Window", rows: window },
-    { title: `Pending eviction (${count(reply.pending.length)})`, rows: pending },
+    ...(options.includePending === false
+      ? []
+      : [{ title: `Pending eviction (${count(reply.pending.length)})`, rows: pending }]),
     { title: `Archive (${count(reply.archive.length)})`, rows: archive },
     { title: `Pinned notices (${count(reply.notices.length)})`, rows: notices },
     { title: "Undo", rows: undo },

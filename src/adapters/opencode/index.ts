@@ -287,7 +287,7 @@ export async function setup(ctx: PluginContext): Promise<() => Promise<void>> {
               reply,
               rows: statusRows(reply),
               sidebar: sidebarLines(reply),
-              sections: panelSections(reply),
+              sections: panelSections(reply, { includePending: false }),
               profiles: profileChoices(config, reply),
               purges: purgeChoices(reply),
               sidebarEnabled: config.sidebar,

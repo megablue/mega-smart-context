@@ -4349,6 +4349,7 @@ ok(
     rpcDesktop.rows.length > 0 &&
     rpcDesktop.sidebar.length > 0 &&
     rpcDesktop.sections.length > 0 &&
+    !rpcDesktop.sections.some((section) => section.title.startsWith("Pending eviction")) &&
     typeof rpcDesktop.sidebarEnabled === "boolean" &&
     typeof rpcDesktop.updateCheck === "boolean",
   "the desktop RPC carries rows, sidebar, sections, profiles, purges and flags",
@@ -5150,6 +5151,10 @@ try {
       seen.commands.every((item) => typeof item.keywords === "string" && item.keywords.length > 0),
       "the GUI commands carry keywords as the space-separated string CommandSpec expects",
     )
+    ok(
+      seen.panels[0].title === "Smart Context",
+      "the side panel tab is titled Smart Context",
+    )
     const firstDesktop = seen.rpc.find((call) => call.method === "desktop")
     ok(
       firstDesktop !== undefined &&
@@ -5175,11 +5180,11 @@ try {
     const pill = seen.pills[0]
     const pillView = pill.show({ sessionId: "ses_gui", directory: root })
     ok(
-      pillView !== null && pillView.label.startsWith("Context ") && pillView.label.includes("/"),
+      pillView !== null && pillView.label.startsWith("Smart Context ") && pillView.label.includes("/"),
       "the composer pill shows the mirrored pool usage",
     )
     ok(
-      pill.show({ sessionId: "ses_unknown", directory: root }).label === "Context",
+      pill.show({ sessionId: "ses_unknown", directory: root }).label === "Smart Context",
       "the pill falls back to its bare label before the first pull",
     )
     const view = guiHost.view
@@ -5189,8 +5194,23 @@ try {
     const menuNode = pill.renderMenu(view, { sessionId: "ses_gui", directory: root })
     ok(seen.rpc.length === rpcBeforeRender, "rendering the GUI surfaces starts no RPC")
     ok(
+      panelNode !== null &&
+        panelNode !== undefined &&
+        panelNode.props.pad === 16 &&
+        panelNode.props.w === "full",
+      "the Context panel leaves a 16 pt outer margin around its content",
+    )
+    ok(
+      dialogNode !== null &&
+        dialogNode !== undefined &&
+        dialogNode.props.pad === 16 &&
+        dialogNode.props.w === "full",
+      "the status dialog leaves a 16 pt outer margin around its content",
+    )
+    ok(
       textsOf(panelNode).some((text) => text.includes("Budget")) &&
-        textsOf(panelNode).some((text) => text.includes("msg_p")) &&
+        textsOf(panelNode).some((text) => text.includes("Archive")) &&
+        !textsOf(panelNode).some((text) => text.includes("Pending eviction")) &&
         textsOf(dialogNode).some((text) => text.includes("Switch profile…")) &&
         textsOf(menuNode).some((text) => text.includes("Status…")),
       "the panel, status dialog and pill menu render server data and actions",
