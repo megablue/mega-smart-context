@@ -58,7 +58,16 @@ module.exports = plugin.defineWindow((ctx) => {
       if (response.json === undefined || response.json === null) {
         return { ok: false, error: "the server half returned no data" }
       }
-      return { ok: true, json: response.json }
+      // The server's plugin RPC answers with the RpcOutput envelope
+      // ({ output: ... }); hosts that already unwrap it send the reply itself.
+      const body =
+        typeof response.json === "object" && !Array.isArray(response.json) && "output" in response.json
+          ? response.json.output
+          : response.json
+      if (body === undefined || body === null) {
+        return { ok: false, error: "the server half returned no data" }
+      }
+      return { ok: true, json: body }
     } catch (error) {
       return { ok: false, error: messageOf(error) }
     }

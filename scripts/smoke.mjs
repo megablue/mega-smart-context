@@ -4921,7 +4921,9 @@ function makeGuiHost(host, options = {}) {
         const handler = host.rpcs[0].handlers[method]
         if (typeof handler !== "function") return { ok: false, status: 404, error: "no handler " + method, text: "" }
         try {
-          return { ok: true, status: 200, json: await handler(input), text: "" }
+          // The server's RPC endpoint answers with the RpcOutput envelope;
+          // Server.RpcAsync hands back the raw body as json.
+          return { ok: true, status: 200, json: { output: await handler(input) }, text: "" }
         } catch (error) {
           return { ok: false, status: 500, error: String(error), text: "" }
         }
