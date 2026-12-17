@@ -29,6 +29,7 @@ import { createRefSources } from "./refsources.ts"
 import { createProjectResolver } from "./project.ts"
 import { SessionStore, sameDirectory, StoreConflictError } from "../../core/state.ts"
 import {
+  SIDEPANEL_ARCHIVE_ROWS,
   STATUS_RPC,
   panelSections,
   profileChoices,
@@ -287,7 +288,7 @@ export async function setup(ctx: PluginContext): Promise<() => Promise<void>> {
               reply,
               rows: statusRows(reply),
               sidebar: sidebarLines(reply),
-              sections: panelSections(reply, { includePending: false }),
+              sections: panelSections(reply, { includePending: false, archiveRows: SIDEPANEL_ARCHIVE_ROWS }),
               profiles: profileChoices(config, reply),
               purges: purgeChoices(reply),
               sidebarEnabled: config.sidebar,

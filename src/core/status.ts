@@ -55,6 +55,9 @@ export const PANEL_HISTORY_WIDTH = 40
 /** How many archived turns the panel lists before it collapses the rest. */
 export const PANEL_ARCHIVE_ROWS = 12
 
+/** How many archived turns the Desktop side panel lists before collapsing the rest. */
+export const SIDEPANEL_ARCHIVE_ROWS = 3
+
 /** The eight heights a sparkline cell can take. */
 export const SPARK_CHARS = "▁▂▃▄▅▆▇█"
 
@@ -155,7 +158,7 @@ export interface StatsReply {
   readonly refs: number
   readonly overBudget: boolean
   readonly goalEmpty: boolean
-  /** The goal, flattened to one line and head-kept for the panel. */
+  /** The goal, in full, with its own line breaks kept for the panel. */
   readonly goal: string
   readonly hostSystemTokens?: number
   readonly hostSystemParts?: number
@@ -591,7 +594,7 @@ export function statsOf(
     refs: report.refs,
     overBudget: report.overBudget,
     goalEmpty: report.goalEmpty,
-    goal: previewLine(record.memory.goal),
+    goal: record.memory.goal.trim(),
     ...(report.hostSystemTokens === undefined ? {} : { hostSystemTokens: report.hostSystemTokens }),
     ...(report.hostSystemParts === undefined ? {} : { hostSystemParts: report.hostSystemParts }),
     pending: record.pending.map((turn) => ({
@@ -665,15 +668,27 @@ function count(value: number): string {
   return value === 1 ? "1" : String(value)
 }
 
-/** One line, trimmed, and head-kept: a goal or a notice preview for the panel. */
+/** One line, trimmed, and head-kept: a notice preview for the panel. */
 export function previewLine(value: string, width = 200): string {
   const line = value.replace(/\s+/g, " ").trim()
   return line.length <= width ? line : line.slice(0, Math.max(0, width - 1)).trimEnd() + "…"
 }
 
+/**
+ * A mechanical gist starts `turn <id>: `; its display keeps only the last four
+ * characters of the id so the user's words after the colon get the room.
+ */
+function compactTurnPrefix(line: string): string {
+  const match = /^turn\s+(\S+?):\s*/.exec(line)
+  if (match === null) return line
+  const id = match[1]
+  const tail = id.length > 4 ? `…${id.slice(-4)}` : id
+  return `${tail}: ${line.slice(match[0].length)}`.trimEnd()
+}
+
 /** A gist one line and short enough for a dialog row. */
 export function turnLabel(gist: string, width = 64): string {
-  const line = gist.replace(/\s+/g, " ").trim()
+  const line = compactTurnPrefix(gist.replace(/\s+/g, " ").trim())
   if (line.length === 0) return "(no gist)"
   return line.length <= width ? line : line.slice(0, Math.max(0, width - 1)).trimEnd() + "…"
 }
@@ -1138,7 +1153,7 @@ function turnRow(turn: StatusTurn, place: "pending" | "archive"): PanelRow {
  */
 export function panelSections(
   reply: StatsReply,
-  options: { readonly includePending?: boolean } = {},
+  options: { readonly includePending?: boolean; readonly archiveRows?: number } = {},
 ): PanelSection[] {
   const widths = meterWidths(reply)
   const budget: PanelRow[] = [
@@ -1273,9 +1288,11 @@ export function panelSections(
   const pending: PanelRow[] = reply.pending.map((turn) => turnRow(turn, "pending"))
   if (pending.length === 0) pending.push({ spans: [{ text: "nothing waiting", tone: "muted" }] })
 
-  const archiveRows = reply.archive.slice(-PANEL_ARCHIVE_ROWS).reverse()
+  const archiveLimit =
+    options.archiveRows === undefined ? PANEL_ARCHIVE_ROWS : Math.max(0, Math.floor(options.archiveRows))
+  const archiveRows = archiveLimit === 0 ? [] : reply.archive.slice(-archiveLimit).reverse()
   const archive: PanelRow[] = archiveRows.map((turn) => turnRow(turn, "archive"))
-  if (archive.length === 0) archive.push({ spans: [{ text: "empty", tone: "muted" }] })
+  if (reply.archive.length === 0) archive.push({ spans: [{ text: "empty", tone: "muted" }] })
   else if (reply.archive.length > archiveRows.length) {
     archive.push({
       spans: [{ text: `… ${count(reply.archive.length - archiveRows.length)} older`, tone: "muted" }],

@@ -73,6 +73,7 @@ import {
   PURGE_ACTION,
   RESUME_ACTION,
   SIDEBAR_STALE_MS,
+  SIDEPANEL_ARCHIVE_ROWS,
   STATUS_BAR_WIDTH,
   STATUS_RPC,
   ageLabel,
@@ -3253,6 +3254,15 @@ ok(
   turnLabel("x".repeat(100), 10).endsWith("…") && turnLabel("x".repeat(100), 10).length === 10,
   "a long gist label is cut with an ellipsis",
 )
+ok(
+  turnLabel("turn msg_0123456789abcdef: fix the panel") === "…cdef: fix the panel",
+  "a mechanical gist prefix keeps only the turn id's last four characters",
+)
+ok(
+  turnLabel("turn msg_0123456789abcdef: fix the panel and the goal wrapping", 30).includes("fix the panel") &&
+    !turnLabel("turn msg_0123456789abcdef: fix the panel and the goal wrapping", 30).includes("msg_"),
+  "the shortened prefix leaves room for the gist content",
+)
 
 const statusRowsReply = statusRows(statusReply)
 ok(
@@ -3449,6 +3459,20 @@ ok(
   panelReply.history.join(",") === "2000,5000,3000" && panelReply.goal === "ship the status dialog",
   "statsOf carries the pass history and the goal into the panel's reply",
 )
+const panelLongGoal = "first goal line\nsecond goal line " + "g".repeat(220)
+const panelLongReply = statsOf(
+  { ...panelRecord, memory: { ...panelRecord.memory, goal: panelLongGoal } },
+  statusConfig,
+  "0.1.99",
+)
+const panelGoalRow = panelSections(panelLongReply)
+  .find((section) => section.title === "Window")
+  .rows.map((row) => row.spans.map((span) => span.text).join(""))
+  .find((text) => text.startsWith("goal: "))
+ok(
+  panelLongReply.goal === panelLongGoal && panelGoalRow === `goal: ${panelLongGoal}`,
+  "the panel keeps the full multiline goal instead of a one-line preview",
+)
 ok(
   statusReply.pending[0].chars === 10 && statusReply.pending[0].age === 0 && statusReply.archive[0].age === 0,
   "a turn reply carries its size and its eviction age",
@@ -3505,6 +3529,19 @@ const longArchive = statsOf(
 ok(
   panelText(longArchive).includes("msg_a19") && panelText(longArchive).includes("… 8 older"),
   "the archive lists the newest turns and collapses the rest behind a count",
+)
+const sideArchive = panelSections(longArchive, {
+  includePending: false,
+  archiveRows: SIDEPANEL_ARCHIVE_ROWS,
+}).find((section) => section.title.startsWith("Archive"))
+const sideArchiveText = sideArchive.rows.map((row) => row.spans.map((span) => span.text).join("")).join("\n")
+ok(
+  sideArchive.rows.filter((row) => row.action !== undefined).length === SIDEPANEL_ARCHIVE_ROWS &&
+    sideArchiveText.includes("msg_a19") &&
+    sideArchiveText.includes("msg_a17") &&
+    !sideArchiveText.includes("msg_a16") &&
+    sideArchiveText.includes("… 17 older"),
+  "the side panel archive lists at most three turns",
 )
 ok(sparkline([]) === "", "an empty history draws no sparkline")
 ok(sparkline([0, 5, 10]) === "▁▅█", "the sparkline scales its cells to the tallest sample")
@@ -4337,7 +4374,14 @@ ok(
   "the RPC resume sends the synthetic cue with resume:true",
 )
 const rpcDeskSeed = blankRecord()
+rpcDeskSeed.memory.goal = "desktop goal line one\ndesktop goal line two"
 rpcDeskSeed.pending = [{ id: "msg_d", gist: "pending desktop turn", chars: 12, messages: [], createdAt: 2, age: 0 }]
+rpcDeskSeed.archive = Array.from({ length: 5 }, (_, index) => ({
+  id: `msg_darch${index}`,
+  gist: `turn msg_darch${index}: archived ${index}`,
+  chars: 10,
+  createdAt: index,
+}))
 await rpcHost.storage.set("session/s-desk", rpcDeskSeed)
 const rpcDesktop = await statusRpc.handlers.desktop({ sessionID: "s-desk" })
 ok(
@@ -4353,6 +4397,22 @@ ok(
     typeof rpcDesktop.sidebarEnabled === "boolean" &&
     typeof rpcDesktop.updateCheck === "boolean",
   "the desktop RPC carries rows, sidebar, sections, profiles, purges and flags",
+)
+const rpcDeskArchive = rpcDesktop.sections.find((section) => section.title.startsWith("Archive"))
+const rpcDeskArchiveRows = rpcDeskArchive === undefined ? [] : rpcDeskArchive.rows
+const rpcDeskArchiveText = rpcDeskArchiveRows.map((row) => row.spans.map((span) => span.text).join("")).join("\n")
+const rpcDeskWindowText = rpcDesktop.sections
+  .find((section) => section.title === "Window")
+  .rows.map((row) => row.spans.map((span) => span.text).join(""))
+  .join("\n")
+ok(
+  rpcDeskArchiveRows.filter((row) => row.action !== undefined).length === SIDEPANEL_ARCHIVE_ROWS &&
+    rpcDeskArchiveText.includes("…rch4: archived 4") &&
+    rpcDeskArchiveText.includes("… 2 older") &&
+    !rpcDeskArchiveText.includes("msg_darch1") &&
+    rpcDesktop.reply.goal === "desktop goal line one\ndesktop goal line two" &&
+    rpcDeskWindowText.includes("goal: desktop goal line one\ndesktop goal line two"),
+  "the desktop side panel caps the archive at three and keeps the whole goal",
 )
 const savedUpdateFetch = globalThis.fetch
 let updateFetchCount = 0
@@ -5046,6 +5106,12 @@ function textsOf(node) {
   return (node.children || []).flatMap(textsOf)
 }
 
+function textNodesOf(node) {
+  if (!node) return []
+  if (node.type === "text") return [node]
+  return (node.children || []).flatMap(textNodesOf)
+}
+
 function findButton(node, label) {
   if (!node) return undefined
   if (node.type === "button" && node.props.text === label) return node
@@ -5120,7 +5186,11 @@ try {
   const guiServerHost = makeHost({ updateCheck: true })
   const disposeGuiServer = await plugin.setup(guiServerHost.ctx)
   const guiSeed = blankRecord()
+  guiSeed.memory.goal = "desktop goal line one\ndesktop goal line two"
   guiSeed.pending = [{ id: "msg_p", gist: "a pending turn for the GUI", chars: 10, messages: [], createdAt: 2, age: 0 }]
+  guiSeed.archive = [
+    { id: "msg_gui_arch1234", gist: "turn msg_gui_arch1234: archived GUI turn", chars: 20, createdAt: 1 },
+  ]
   await guiServerHost.storage.set("session/ses_gui", guiSeed)
   let guiFetchCount = 0
   const savedGuiFetch = globalThis.fetch
@@ -5214,6 +5284,19 @@ try {
         textsOf(dialogNode).some((text) => text.includes("Switch profile…")) &&
         textsOf(menuNode).some((text) => text.includes("Status…")),
       "the panel, status dialog and pill menu render server data and actions",
+    )
+    const panelTextNodes = textNodesOf(panelNode)
+    const goalTextNode = panelTextNodes.find((node) => String(node.content).startsWith("goal: "))
+    const archiveTextNode = panelTextNodes.find((node) => String(node.content).startsWith("…1234: "))
+    ok(
+      goalTextNode !== undefined &&
+        String(goalTextNode.content).includes("desktop goal line one\ndesktop goal line two") &&
+        goalTextNode.props.wrap === true &&
+        archiveTextNode !== undefined &&
+        String(archiveTextNode.content).includes("archived GUI turn") &&
+        archiveTextNode.props.wrap === true &&
+        panelTextNodes.every((node) => node.props.noWrap !== true),
+      "the side panel lets goal, gist and other section text wrap instead of clipping",
     )
     await findButton(dialogNode, "Switch profile…").props.onPress()
     const profileCall = seen.rpc.find((call) => call.method === "profile")

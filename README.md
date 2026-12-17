@@ -202,7 +202,7 @@ The footer offers `[refresh] [resume] [dialog] [close]`. Purge and retire ask fi
 The OpenCode Desktop app gets its own GUI part from the same package: `package.json` exports `./gui-experimental` -> `gui/plugin.toml`, and Desktop loads that GUI part from the server plugin it runs, so `npm run plugin:install` copies `gui/` alongside the server and TUI halves.
 
 - **Smart Context status** command (`status`) opens the status dialog: memory and working budgets, profile, pending/archive counts, then Switch profile…, Resume, Purge a turn…, Open panel and Refresh. Resume and purge ask first.
-- **Smart Context panel** command (`panel`) opens the Smart Context side panel with the full record: budgets, history, pending and archived turns with purge actions, pinned notices with retire actions, and undo state.
+- **Smart Context panel** command (`panel`) opens the Smart Context side panel with the full record: budgets, the full goal, history, the three newest archived turns with purge actions (plus an older count; the status dialog's purge picker still lists pending turns), pinned notices with retire actions, and undo state. Long section text wraps, and a mechanical turn gist shows only the last four characters of its turn id.
 - **Composer pill** (`Smart Context 18k/124k`) sits above the composer and opens the sidebar block's mirror plus the same actions. Setting `sidebar: false` hides it.
 - **Update toast** checks once a day through the server half and announces a newer version once.
 

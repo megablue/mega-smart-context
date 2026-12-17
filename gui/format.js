@@ -25,9 +25,11 @@ function isBar(text) {
   return /[█░▁▂▃▄▅▆▇]/.test(text)
 }
 
-function spanNode(view, span, key) {
+function spanNode(view, span, key, wrap) {
   const text = typeof span.text === "string" ? span.text : ""
-  const props = { key, color: toneColor(span.tone), noWrap: true }
+  const props = wrap
+    ? { key, color: toneColor(span.tone), wrap: true, shrink: true }
+    : { key, color: toneColor(span.tone), noWrap: true }
   if (span.tone === "title") props.weight = "semibold"
   if (isBar(text)) props.mono = true
   return ui.text(text, props)
@@ -80,8 +82,8 @@ function renderSections(view, sections, onAction) {
       const spans = Array.isArray(row.spans) ? row.spans : []
       const parts = [
         ui.row(
-          { key: "spans", gap: 0, wrap: true, shrink: true, grow: 1 },
-          spans.map((span, spanIndex) => spanNode(view, span, "s" + spanIndex)),
+          { key: "spans", gap: 0, wrap: true, shrink: true, grow: 1, minW: 0 },
+          spans.map((span, spanIndex) => spanNode(view, span, "s" + spanIndex, true)),
         ),
       ]
       if (row.action !== undefined && row.action !== null) {
@@ -97,7 +99,7 @@ function renderSections(view, sections, onAction) {
         )
       }
       children.push(
-        ui.row({ key: "row-" + sectionIndex + "-" + rowIndex, gap: 6, align: "center" }, parts),
+        ui.row({ key: "row-" + sectionIndex + "-" + rowIndex, gap: 6, align: "center", w: "full" }, parts),
       )
     })
   })
