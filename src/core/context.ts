@@ -240,9 +240,13 @@ function renderWindow(
   config: ResolvedConfig,
   rawSink?: (draft: RawDraft) => void,
 ): { messages: Message[]; saved: number } {
+  // Older results shrink to olderResultChars once a newer result arrives. The
+  // newest stays whole; the break is the one protectNewest already makes at
+  // that transition, so the cached prefix before it still hits.
+  const olderLimit = Math.min(config.olderResultChars, config.maxResultChars)
   if (rebuilt.size === 0 || window.turns.length === 0) {
     return {
-      messages: erodeToolResults(raw.slice(window.startIdx), config.maxResultChars, {
+      messages: erodeToolResults(raw.slice(window.startIdx), olderLimit, {
         protectNewest: true,
         sink: rawSink,
       }).messages,
@@ -266,7 +270,7 @@ function renderWindow(
     }
   }
   return {
-    messages: erodeToolResults(pieces, config.maxResultChars, { protectNewest: true, sink: rawSink }).messages,
+    messages: erodeToolResults(pieces, olderLimit, { protectNewest: true, sink: rawSink }).messages,
     saved,
   }
 }

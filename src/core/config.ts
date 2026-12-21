@@ -105,6 +105,11 @@ export interface ResolvedConfig {
   projectFactsTools: string[]
   /** Erode one tool result larger than this many characters. */
   maxResultChars: number
+  /**
+   * Older (non-newest) tool results are shortened to this many characters once
+   * a newer result arrives; the newest stays whole. Capped by maxResultChars.
+   */
+  olderResultChars: number
   /** Register the `/context` command. */
   manualCommand: boolean
   /** Let the TUI half ask GitHub once a day for a newer version. */
@@ -144,6 +149,7 @@ export const SESSION_KEYS = [
   "expandDigestChars",
   "refs",
   "maxResultChars",
+  "olderResultChars",
   "windowExtend",
   "windowExtendFactor",
   "windowWarnPercent",
@@ -186,6 +192,7 @@ export const DEFAULT_CONFIG: ResolvedConfig = {
   projectFactsPropose: false,
   projectFactsTools: ["smart_context", "gortex"],
   maxResultChars: 4_000,
+  olderResultChars: 2_000,
   manualCommand: true,
   updateCheck: true,
   sidebar: true,
@@ -247,6 +254,7 @@ const NUMBER_KEYS = new Set([
   "archiveMaxChars",
   "expandDigestChars",
   "maxResultChars",
+  "olderResultChars",
   "loopGuardNudges",
   "loopGuardMinCalls",
   "projectFactsMaxFacts",
@@ -293,6 +301,8 @@ function coerceValue(key: string, raw: unknown, where: string): unknown {
     case "expandDigestChars":
       return Math.max(500, Math.round(raw))
     case "maxResultChars":
+      return Math.max(200, Math.round(raw))
+    case "olderResultChars":
       return Math.max(200, Math.round(raw))
     case "loopGuardNudges":
       return clampInteger(raw, 0, 1)

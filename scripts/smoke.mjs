@@ -226,6 +226,8 @@ const packageBudgets = resolveConfig({ package: packageOptions })
 ok(
   packageBudgets.memoryTokens === defaultBudgets.memoryTokens &&
     packageBudgets.workingTokens === defaultBudgets.workingTokens &&
+    packageBudgets.olderResultChars === defaultBudgets.olderResultChars &&
+    defaultBudgets.olderResultChars === 2_000 &&
     packageBudgets.defaultProfile === "deep" &&
     packageBudgets.profiles.deep?.workingTokens === 200_000,
   "the package options layer carries the same default budgets and profile",
@@ -1437,6 +1439,46 @@ ok(
   loopPass.messages[loopPass.messages.length - 1].content[0].text !==
     appendSecondAgain.messages[appendSecondAgain.messages.length - 1].content[0].text,
   "the trailing note carries the grown pool",
+)
+
+// Older results shrink to olderResultChars when a newer result arrives. The
+// newest stays whole, and the break is the same one protectNewest already made
+// at that transition: the prefix before the eroded result stays byte-identical.
+const olderConfig = resolveConfig({
+  options: { olderResultChars: 300, maxResultChars: 4_000, workingTokens: 20_000, memoryTokens: 3000, charsPerToken: 2, defaultProfile: "" },
+})
+const olderStore = new SessionStore()
+const olderDeps = { store: olderStore, config: olderConfig }
+const olderPass = (messages) =>
+  buildPayload({ sessionID: "older", system: [{ type: "text", text: "base" }], messages, model: {} }, olderDeps)
+const olderTurn = [
+  user("ou1", "older turn"),
+  call("oa1", "oc1", "shell", { command: "npm test" }),
+  result("or1", "oc1", "shell", "A".repeat(2_000)),
+]
+const olderFirst = await olderPass(olderTurn)
+ok(
+  olderFirst.messages.find((m) => m.id === "or1").content[0].result.value === "A".repeat(2_000),
+  "the newest result stays whole",
+)
+const olderSecond = await olderPass([
+  ...olderTurn,
+  call("oa2", "oc2", "shell", { command: "npm run build" }),
+  result("or2", "oc2", "shell", "B".repeat(2_000)),
+])
+const olderEroded = olderSecond.messages.find((m) => m.id === "or1").content[0].result.value
+ok(
+  olderEroded.length <= 300 && olderEroded.includes("raw:"),
+  "an older result shrinks to olderResultChars when a newer result arrives",
+)
+ok(
+  olderSecond.messages.find((m) => m.id === "or2").content[0].result.value === "B".repeat(2_000),
+  "the new newest result stays whole",
+)
+const olderCut = olderSecond.messages.findIndex((m) => m.id === "or1")
+ok(
+  JSON.stringify(olderSecond.messages.slice(0, olderCut)) === JSON.stringify(olderFirst.messages.slice(0, olderCut)),
+  "the prefix before the eroded result is byte-identical",
 )
 const appendThird = await appendPass([
   ...appendTurn2,
@@ -3831,7 +3873,9 @@ ok(
   "a profile's numbers are clamped by the same rules as the top-level keys",
 )
 ok(
-  SESSION_KEYS.includes("maxResultChars") && !SESSION_KEYS.includes("sidebar") && !SESSION_KEYS.includes("enabled"),
+  SESSION_KEYS.includes("maxResultChars") &&
+  SESSION_KEYS.includes("olderResultChars") &&
+  !SESSION_KEYS.includes("sidebar") && !SESSION_KEYS.includes("enabled"),
   "only the per-session keys are profile-able",
 )
 const mergedProfiles = resolveConfig({

@@ -23,7 +23,7 @@ An OpenCode 2.0 plugin that hands context management to the model. Instead of re
 - The model writes a **memory document** with the `smart_context` tool — the goal, plan, facts, files, decisions and open threads — and every request starts with it.
 - **The layout is append-only.** The request keeps that document as a **checkpoint** and appends one accepted delta after each completed turn, so a patch does not rewrite the provider prefix; when the shared pool fills, a due note lists what will leave and the fold waits for the next prompt, keeping the newest `compactKeepTokens` (20k default) of turns and archiving the rest. The old snapshot layout lives on the `snapshot` branch.
 - **The working window can grow once per era.** At `windowWarnPercent` (80% default) of the pool, the trailing note offers one bounded extension with `smart_context action:"extend" reason:"…"` or a fold; the grant is clamped by the model's real context window, and the next warning is the fold.
-- **Oversized tool results are shortened, not lost.** A result over `maxResultChars` keeps a content-aware summary (JSON arrays are sampled, logs keep their errors), and the original stays in the session record behind a `raw: r_…` marker; `smart_context action:"raw" id:"…"` pages it back. The newest result, errors and denials are never shortened.
+- **Oversized tool results are shortened, not lost.** A result over `maxResultChars` keeps a content-aware summary (JSON arrays are sampled, logs keep their errors), and the original stays in the session record behind a `raw: r_…` marker; `smart_context action:"raw" id:"…"` pages it back. The newest result, errors and denials are never shortened; once a newer result arrives, an older result shrinks to `olderResultChars`.
 - A short **verbatim working window** keeps the newest turns exactly as they happened, so nothing in the live tool loop is paraphrased.
 - At a fold, the turns that no longer fit move to a **gated archive** with their raw messages, kept for `recall` rather than replayed or dropped silently.
 - **Compaction is owned by the plugin.** When the host makes a checkpoint, the plugin first archives every turn it is about to discard (raw kept, so `recall`/`expand` still reach it) and then answers with the memory document itself instead of a separate summarization call; empty memory archives the turns but declines the summary, and the next note says what was saved.
@@ -99,6 +99,7 @@ The settings a user normally touches:
 | `parentArchive` | `true` | let a subagent search its spawning session's archive (`from:"parent"`) |
 | `expandDigestChars` | `4000` | characters per `expand` page, clamped by `maxResultChars` |
 | `maxResultChars` | `4000` | shorten a tool result larger than this; the original stays retrievable at its raw marker |
+| `olderResultChars` | `2000` | shrink a tool result once a newer result arrives; capped by `maxResultChars` |
 | `loopGuard` | `true` | append one short redirect to the trailing state note when the current turn is stuck |
 | `loopGuardMode` | `"default"` | `default` (about 20 calls) or `aggressive` (about 14) |
 | `loopGuardNudges` | `1` | redirects per prompt-turn; clamped to one |
@@ -129,7 +130,7 @@ Profiles are named bundles of the session-level settings. A session takes, in or
 }
 ```
 
-A profile may set only the session keys (`memoryTokens`, `workingTokens`, `compactKeepTokens`, `rebuildOnCompaction`, `windowExtend`, `windowExtendFactor`, `windowWarnPercent`, `charsPerToken`, `archiveMaxTurns`, `archiveMaxChars`, `parentArchive`, `expandDigestChars`, `refs`, `maxResultChars`); the install keys are refused. The retired `evictionLead` and `autoArchive` keys are still accepted and ignored, so an old profile loads. Switch from the sidebar's `[profile]`, the dialog's `Switch profile...`, or `/context profile auto|base|<name>`.
+A profile may set only the session keys (`memoryTokens`, `workingTokens`, `compactKeepTokens`, `rebuildOnCompaction`, `windowExtend`, `windowExtendFactor`, `windowWarnPercent`, `charsPerToken`, `archiveMaxTurns`, `archiveMaxChars`, `parentArchive`, `expandDigestChars`, `refs`, `maxResultChars`, `olderResultChars`); the install keys are refused. The retired `evictionLead` and `autoArchive` keys are still accepted and ignored, so an old profile loads. Switch from the sidebar's `[profile]`, the dialog's `Switch profile...`, or `/context profile auto|base|<name>`.
 
 The source repository's [`docs/SPEC.html`](docs/SPEC.html) has the full table and the behavior.
 

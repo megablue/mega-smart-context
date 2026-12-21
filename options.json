@@ -30,6 +30,7 @@
   "projectFactsPropose": false,
   "projectFactsTools": ["smart_context", "gortex"],
   "maxResultChars": 4000,
+  "olderResultChars": 2000,
   "manualCommand": true,
   "updateCheck": true,
   "sidebar": true,
